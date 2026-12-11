@@ -1,0 +1,43 @@
+/* Tokens follow mobile/src/design/theme.ts (Thermal Seal). */
+:root {
+  --bg: #000000;
+  --surface: #0b0b0f;
+  --slip: #101018;
+  --surface-elevated: #161622;
+  --green: #14f195;
+  --purple: #9945ff;
+  --purple-text: #c99bff;
+  --warning: #f5b841;
+  --error: #ff5c6c;
+  --text: #ffffff;
+  --text-secondary: #a8aab2;
+  --text-muted: #747684;
+  --border: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+a {
+  color: var(--purple-text);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

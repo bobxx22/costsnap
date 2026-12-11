@@ -1,5 +1,5 @@
 /**
- * CostSnap shared contract, v1 (11 Dec 2026).
+ * CostSnap shared contract, v2 (12 Dec 2026).
  *
  * The one file both sides build against:
  * - the design side (screens and components in `design/`) renders these types and calls these callbacks;
@@ -74,6 +74,16 @@ export interface RateQuote {
   /** The data point used, ISO 8601 UTC. */
   at: string;
   granularity: Granularity;
+  /**
+   * Where the token price came from, for the proof page and attribution, e.g. "CoinGecko 5-minute price" or
+   * "GeckoTerminal 1-minute candle, Orca SOL/USDC pool". Optional: the screens keep their own attribution line.
+   */
+  source?: string;
+  /**
+   * How the USD price became the receipt currency: CoinGecko's USD rate at `at`. It changes a few times a day,
+   * so it is never minute-level. Null or absent when the receipt is in USD.
+   */
+  fx?: { usdToFiat: number; at: string; source: string } | null;
 }
 
 export interface Valuation {
@@ -197,4 +207,6 @@ export interface HistoryScreenProps {
 
 /* ---------- Changes ----------
  * v1, 11 Dec 2026: first version.
+ * v2, 12 Dec 2026: RateQuote.source and RateQuote.fx (both optional) say where the price and the USD-to-fiat
+ *   conversion came from. Existing screens and mocks are unaffected.
  */

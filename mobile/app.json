@@ -31,7 +31,6 @@
       "expo-web-browser",
       "./plugins/with-release-signing",
       "expo-localization",
-      "expo-sharing",
       "expo-asset",
       [
         "expo-splash-screen",
@@ -47,6 +46,15 @@
         {
           "cameraPermission": "CostSnap uses the camera to photograph receipts. Photos stay on your phone.",
           "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-sharing",
+        {
+          "android": {
+            "enabled": true,
+            "singleShareMimeTypes": ["image/*", "application/pdf"]
+          }
         }
       ]
     ],

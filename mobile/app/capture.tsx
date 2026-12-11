@@ -19,7 +19,8 @@ export default function Capture() {
     try {
       await flow.beginWithFile(uri, mime, source)
       router.replace('/reading')
-    } catch {
+    } catch (err) {
+      console.warn('receipt file', err)
       Alert.alert('Receipt', 'This file could not be opened. Try a photo or a PDF.')
     } finally {
       setBusy(false)

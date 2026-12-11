@@ -22,6 +22,8 @@ vi.mock('expo-file-system', () => {
       return 'AAAA'
     }
     async copy() {}
+    create() {}
+    async write() {}
   }
   return { Directory, File, Paths: { document: new Directory(), cache: new Directory() } }
 })

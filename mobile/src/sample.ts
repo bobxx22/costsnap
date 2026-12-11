@@ -14,5 +14,3 @@ export const SAMPLE_FIELDS: ReceiptFields = {
   merchant: 'SAMPLE Bistro Podil',
   unsure: [],
 }
-
-export const SAMPLE_RECEIPT_ASSET: number = require('../assets/sample/sample-receipt.png')

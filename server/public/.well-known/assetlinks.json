@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.costsnap.mobile",
+      "sha256_cert_fingerprints": [
+        "93:02:2F:82:FB:5E:F0:6E:3F:2F:2D:7D:25:D8:D8:30:D4:B8:19:B8:80:E9:7D:11:65:A8:B9:E0:9E:CE:89:C3"
+      ]
+    }
+  }
+]

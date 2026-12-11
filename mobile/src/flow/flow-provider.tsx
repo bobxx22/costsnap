@@ -1,5 +1,5 @@
-import { Asset } from 'expo-asset'
-import { fromUint8Array } from 'js-base64'
+import { File, Paths } from 'expo-file-system'
+import { fromUint8Array, toUint8Array } from 'js-base64'
 import {
   createContext,
   PropsWithChildren,
@@ -14,7 +14,8 @@ import { api } from '../api/client'
 import type { MatchOption } from '../api/types'
 import type { Proof, ReceiptFields } from '../design/contract'
 import { blankFields, keepReceipt, phoneTimeZone, sha256Hex, uploadPayload } from '../receipt/files'
-import { SAMPLE_FIELDS, SAMPLE_RECEIPT_ASSET } from '../sample'
+import { SAMPLE_FIELDS } from '../sample'
+import { SAMPLE_RECEIPT_PNG_BASE64 } from '../sample-receipt-data'
 import { saveProof } from '../storage/proofs'
 import { ERRORS, walletError } from './errors'
 import { flowReducer, initialState, matchKey, selectedOption, type FlowState, type Source } from './flow-state'
@@ -64,8 +65,11 @@ export function FlowProvider({ children }: PropsWithChildren) {
   }, [])
 
   const beginSample = useCallback(async () => {
-    const [asset] = await Asset.loadAsync(SAMPLE_RECEIPT_ASSET)
-    const file = await keepReceipt(asset!.localUri ?? asset!.uri, 'image/png')
+    // The exact bytes of the sample receipt, so its hash is the same on every phone and on the proof page.
+    const temp = new File(Paths.cache, 'sample-receipt.png')
+    if (!temp.exists) temp.create()
+    await temp.write(toUint8Array(SAMPLE_RECEIPT_PNG_BASE64))
+    const file = await keepReceipt(temp.uri, 'image/png')
     dispatch({ type: 'begin', source: 'sample', file, fields: SAMPLE_FIELDS })
   }, [])
 

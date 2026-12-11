@@ -12,3 +12,4 @@ agent
 /src/design
 # Byte copy of server/src/lib/api.ts, kept in its formatting
 /src/api/types.ts
+/src/sample-receipt-data.ts

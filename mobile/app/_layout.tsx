@@ -13,6 +13,7 @@ import { useEffect } from 'react'
 import 'react-native-reanimated'
 import { AppProviders } from '@/components/app-providers'
 import { theme } from '@/src/design/theme'
+import { IncomingShare } from '@/src/flow/incoming-share'
 
 void SplashScreen.preventAutoHideAsync().catch(() => {})
 
@@ -43,6 +44,7 @@ export default function RootLayout() {
           animation: 'fade',
         }}
       />
+      <IncomingShare />
       <StatusBar style="light" />
     </AppProviders>
   )

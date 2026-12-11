@@ -41,7 +41,10 @@ export default function Home() {
         flow
           .beginSample()
           .then(() => router.push('/review'))
-          .catch(() => Alert.alert('Sample', 'The sample receipt could not be opened.'))
+          .catch((err) => {
+            console.warn('sample', err)
+            Alert.alert('Sample', 'The sample receipt could not be opened.')
+          })
       }}
       onOpenProof={(id) => router.push({ pathname: '/proof/[id]', params: { id } })}
     />

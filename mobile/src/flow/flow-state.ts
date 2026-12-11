@@ -1,0 +1,132 @@
+import type { MatchOption } from '../api/types'
+import type {
+  MatchScreenProps,
+  ReadingScreenProps,
+  ReceiptFields,
+  ResultScreenProps,
+  UiError,
+} from '../design/contract'
+import type { ReceiptFile } from '../receipt/files'
+
+/** One receipt on its way from the photo to the proof. Pure state and reducer, so it can be tested alone. */
+
+export type Source = 'camera' | 'file' | 'sample' | 'manual'
+export type ReadingStep = ReadingScreenProps['steps'][number]
+
+export const STEP_LABELS = [
+  'Saving the receipt on this phone',
+  'Reading date, time, total and currency',
+  'Preparing the fields to check',
+] as const
+
+export interface FlowState {
+  source: Source | null
+  file: ReceiptFile | null
+  fields: ReceiptFields | null
+  steps: ReadingStep[]
+  readError: UiError | null
+  match: {
+    state: 'idle' | MatchScreenProps['state']
+    options: MatchOption[]
+    suggested: string | null
+    error: UiError | null
+    /** The wallet and fields the options were found for; a change means searching again. */
+    key: string | null
+  }
+  selected: string | null
+  signing: ResultScreenProps['signing']
+  signError: UiError | null
+}
+
+export const initialState: FlowState = {
+  source: null,
+  file: null,
+  fields: null,
+  steps: [],
+  readError: null,
+  match: { state: 'idle', options: [], suggested: null, error: null, key: null },
+  selected: null,
+  signing: 'idle',
+  signError: null,
+}
+
+export type FlowAction =
+  | { type: 'begin'; source: Source; file: ReceiptFile | null; fields: ReceiptFields | null }
+  | { type: 'reading'; step: number }
+  | { type: 'read-done'; fields: ReceiptFields }
+  | { type: 'read-failed'; step: number; error: UiError }
+  | { type: 'set-fields'; fields: ReceiptFields }
+  | { type: 'match-start'; key: string }
+  | { type: 'match-done'; key: string; options: MatchOption[]; suggested: string | null }
+  | { type: 'match-failed'; key: string; error: UiError }
+  | { type: 'select'; signature: string }
+  | { type: 'signing'; state: ResultScreenProps['signing']; error?: UiError | null }
+  | { type: 'reset' }
+
+function steps(active: number, failed = false): ReadingStep[] {
+  return STEP_LABELS.map((label, i) => ({
+    label,
+    state: i < active ? 'done' : i === active ? (failed ? 'failed' : 'active') : 'waiting',
+  }))
+}
+
+export function flowReducer(state: FlowState, action: FlowAction): FlowState {
+  switch (action.type) {
+    case 'begin':
+      return {
+        ...initialState,
+        source: action.source,
+        file: action.file,
+        fields: action.fields,
+        steps: action.source === 'camera' || action.source === 'file' ? steps(1) : [],
+      }
+    case 'reading':
+      return { ...state, steps: steps(action.step), readError: null }
+    case 'read-done':
+      return { ...state, steps: steps(STEP_LABELS.length), fields: action.fields, readError: null }
+    case 'read-failed':
+      return { ...state, steps: steps(action.step, true), readError: action.error }
+    case 'set-fields':
+      return { ...state, fields: action.fields }
+    case 'match-start':
+      return {
+        ...state,
+        match: { state: 'loading', options: [], suggested: null, error: null, key: action.key },
+        selected: null,
+        signing: 'idle',
+        signError: null,
+      }
+    case 'match-done':
+      if (action.key !== state.match.key) return state
+      return {
+        ...state,
+        match: {
+          state: action.options.length > 0 ? 'ready' : 'empty',
+          options: action.options,
+          suggested: action.suggested,
+          error: null,
+          key: action.key,
+        },
+        selected: action.suggested,
+      }
+    case 'match-failed':
+      if (action.key !== state.match.key) return state
+      return { ...state, match: { state: 'error', options: [], suggested: null, error: action.error, key: action.key } }
+    case 'select':
+      return { ...state, selected: action.signature, signing: 'idle', signError: null }
+    case 'signing':
+      return { ...state, signing: action.state, signError: action.error ?? null }
+    case 'reset':
+      return initialState
+  }
+}
+
+/** The option the user picked, if any. */
+export function selectedOption(state: FlowState): MatchOption | undefined {
+  return state.match.options.find((o) => o.candidate.payment.signature === state.selected)
+}
+
+/** Identifies a search: the same wallet and the same confirmed fields give the same answer. */
+export function matchKey(wallet: string, fields: ReceiptFields, sample: boolean): string {
+  return JSON.stringify([wallet, sample, fields.date, fields.time, fields.timeZone, fields.amount, fields.currency])
+}

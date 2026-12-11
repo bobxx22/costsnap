@@ -1,0 +1,84 @@
+import { Directory, File, Paths } from 'expo-file-system'
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator'
+import { getCalendars, getLocales } from 'expo-localization'
+import { createHash } from 'react-native-quick-crypto'
+import type { ReceiptFields } from '../design/contract'
+
+/** A receipt file kept on the phone. The proof carries only `hash`; the file never leaves the phone except
+ * as a downscaled copy sent once to the server for reading, which does not store it. */
+export interface ReceiptFile {
+  uri: string
+  mime: string
+  /** SHA-256 of the file's bytes, hex. Dropping the same file on the proof page gives the same hash. */
+  hash: string
+}
+
+const MAX_SIDE = 1600
+
+/** SHA-256 of bytes, hex. */
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex') as string
+}
+
+function extensionOf(mime: string): string {
+  if (mime === 'application/pdf') return 'pdf'
+  if (mime === 'image/png') return 'png'
+  if (mime === 'image/webp') return 'webp'
+  return 'jpg'
+}
+
+/** Copies the photo or file into the app's documents (named by its hash) and hashes it. */
+export async function keepReceipt(sourceUri: string, mime: string): Promise<ReceiptFile> {
+  const source = new File(sourceUri)
+  const bytes = await source.bytes()
+  const hash = sha256Hex(bytes)
+  const dir = new Directory(Paths.document, 'receipts')
+  if (!dir.exists) dir.create({ intermediates: true })
+  const kept = new File(dir, `${hash}.${extensionOf(mime)}`)
+  if (!kept.exists) await source.copy(kept)
+  return { uri: kept.uri, mime, hash }
+}
+
+/** What goes to the server for reading: a downscaled JPEG for photos, the PDF as it is. */
+export async function uploadPayload(file: ReceiptFile): Promise<{ mime: string; data: string }> {
+  if (file.mime === 'application/pdf') {
+    return { mime: file.mime, data: await new File(file.uri).base64() }
+  }
+  const context = ImageManipulator.manipulate(file.uri)
+  const rendered = await context.renderAsync()
+  const scale = Math.min(1, MAX_SIDE / Math.max(rendered.width, rendered.height))
+  const image =
+    scale < 1
+      ? await ImageManipulator.manipulate(file.uri)
+          .resize({ width: Math.round(rendered.width * scale), height: Math.round(rendered.height * scale) })
+          .renderAsync()
+      : rendered
+  const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.75, base64: true })
+  if (!saved.base64) throw new Error('The photo could not be prepared')
+  return { mime: 'image/jpeg', data: saved.base64 }
+}
+
+/** The phone's IANA time zone. */
+export function phoneTimeZone(): string {
+  return getCalendars()[0]?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC'
+}
+
+/** Empty fields for typing a receipt by hand: today, the phone's zone and currency. */
+export function blankFields(now: Date = new Date()): ReceiptFields {
+  const zone = phoneTimeZone()
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now)
+  return {
+    date: parts,
+    time: null,
+    timeZone: zone,
+    amount: 0,
+    currency: getLocales()[0]?.currencyCode ?? 'USD',
+    merchant: null,
+    unsure: [],
+  }
+}

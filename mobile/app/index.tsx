@@ -1,27 +1,49 @@
-import { NetworkFeatureIndex } from '@/features/network/network-feature-index'
-import { AccountFeatureIndex } from '@/features/account/account-feature-index'
-import { AppConfig } from '@/constants/app-config'
-import { Text, View } from 'react-native'
-import { SafeAreaView } from 'react-native-safe-area-context'
-import React from 'react'
-import { appStyles } from '@/constants/app-styles'
+import { useFocusEffect, useRouter } from 'expo-router'
+import { useCallback, useState } from 'react'
+import { Alert } from 'react-native'
+import { useSeekerWallet } from '@/components/seeker-wallet-provider'
+import type { Proof } from '@/src/design/contract'
+import { HomeScreen } from '@/src/design/screens/HomeScreen'
+import { walletError } from '@/src/flow/errors'
+import { useFlow } from '@/src/flow/flow-provider'
+import { loadProofs } from '@/src/storage/proofs'
+import { walletStateOf } from '@/src/flow/wallet-state'
 
-export default function HomeScreen() {
+export default function Home() {
+  const router = useRouter()
+  const wallet = useSeekerWallet()
+  const flow = useFlow()
+  const [proofs, setProofs] = useState<Proof[]>([])
+
+  useFocusEffect(
+    useCallback(() => {
+      let live = true
+      void loadProofs().then((list) => live && setProofs(list))
+      return () => {
+        live = false
+      }
+    }, []),
+  )
+
   return (
-    <SafeAreaView style={appStyles.screen}>
-      <View style={appStyles.stack}>
-        <Text style={appStyles.title}>App Config</Text>
-        <View style={appStyles.card}>
-          <Text>
-            Name <Text style={{ fontWeight: 'bold' }}>{AppConfig.identity.name}</Text>
-          </Text>
-          <Text>
-            URL <Text style={{ fontWeight: 'bold' }}>{AppConfig.identity.uri}</Text>
-          </Text>
-        </View>
-        <AccountFeatureIndex />
-        <NetworkFeatureIndex />
-      </View>
-    </SafeAreaView>
+    <HomeScreen
+      wallet={walletStateOf(wallet)}
+      recentProofs={proofs}
+      onConnect={() => {
+        if (wallet.account || wallet.connecting) return
+        wallet.connect().catch((err) => {
+          const error = walletError(err)
+          if (error.kind !== 'sign_rejected') Alert.alert('Wallet', error.message)
+        })
+      }}
+      onScan={() => router.push('/capture')}
+      onTrySample={() => {
+        flow
+          .beginSample()
+          .then(() => router.push('/review'))
+          .catch(() => Alert.alert('Sample', 'The sample receipt could not be opened.'))
+      }}
+      onOpenProof={(id) => router.push({ pathname: '/proof/[id]', params: { id } })}
+    />
   )
 }

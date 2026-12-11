@@ -20,10 +20,11 @@ export default defineConfig({
   test: {
     coverage: {
       exclude: ['**/*.config.*', '**/*.test.*', 'android/**', 'app.json', 'dist/**', 'index.js', 'test/**'],
-      include: ['app/**', 'components/**', 'constants/**', 'features/**', 'utils/**'],
+      include: ['app/**', 'components/**', 'constants/**', 'src/**'],
       provider: 'v8',
       reporter: ['text', 'lcov'],
     },
     include: ['**/*.test.{ts,tsx}'],
+    setupFiles: ['./test/setup.ts'],
   },
 })

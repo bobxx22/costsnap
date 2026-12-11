@@ -1,0 +1,188 @@
+import { Asset } from 'expo-asset'
+import { fromUint8Array } from 'js-base64'
+import {
+  createContext,
+  PropsWithChildren,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+} from 'react'
+import { api } from '../api/client'
+import type { MatchOption } from '../api/types'
+import type { Proof, ReceiptFields } from '../design/contract'
+import { blankFields, keepReceipt, phoneTimeZone, sha256Hex, uploadPayload } from '../receipt/files'
+import { SAMPLE_FIELDS, SAMPLE_RECEIPT_ASSET } from '../sample'
+import { saveProof } from '../storage/proofs'
+import { ERRORS, walletError } from './errors'
+import { flowReducer, initialState, matchKey, selectedOption, type FlowState, type Source } from './flow-state'
+
+export interface SigningWallet {
+  address: string
+  signMessage: (message: Uint8Array) => Promise<Uint8Array>
+}
+
+export interface FlowContextValue {
+  state: FlowState
+  /** Starts from a photo or a picked file: keeps and hashes it. Throws when the file cannot be read. */
+  beginWithFile: (uri: string, mime: string, source: Extract<Source, 'camera' | 'file'>) => Promise<void>
+  beginSample: () => Promise<void>
+  beginManual: () => void
+  /** Reads the kept file on the server. Resolves true when the fields are ready to review. */
+  read: () => Promise<boolean>
+  setFields: (fields: ReceiptFields) => void
+  /** Finds and values the payments for the confirmed fields (skipped when nothing changed). */
+  match: (wallet: string, force?: boolean) => Promise<void>
+  select: (signature: string) => void
+  selected: MatchOption | undefined
+  /** Signs the selected option in the wallet and writes the proof. Resolves the stored proof or null. */
+  sign: (wallet: SigningWallet) => Promise<Proof | null>
+  reset: () => void
+}
+
+const FlowContext = createContext<FlowContextValue>({} as FlowContextValue)
+
+export function useFlow() {
+  return useContext(FlowContext)
+}
+
+const utf8 = new TextEncoder()
+
+export function FlowProvider({ children }: PropsWithChildren) {
+  const [state, dispatch] = useReducer(flowReducer, initialState)
+  // Actions read the latest committed state; the ref is updated after each commit, never during render.
+  const ref = useRef(state)
+  useLayoutEffect(() => {
+    ref.current = state
+  }, [state])
+
+  const beginWithFile = useCallback(async (uri: string, mime: string, source: 'camera' | 'file') => {
+    const file = await keepReceipt(uri, mime)
+    dispatch({ type: 'begin', source, file, fields: null })
+  }, [])
+
+  const beginSample = useCallback(async () => {
+    const [asset] = await Asset.loadAsync(SAMPLE_RECEIPT_ASSET)
+    const file = await keepReceipt(asset!.localUri ?? asset!.uri, 'image/png')
+    dispatch({ type: 'begin', source: 'sample', file, fields: SAMPLE_FIELDS })
+  }, [])
+
+  const beginManual = useCallback(() => {
+    dispatch({ type: 'begin', source: 'manual', file: null, fields: blankFields() })
+  }, [])
+
+  const read = useCallback(async () => {
+    const file = ref.current.file
+    if (!file) return false
+    dispatch({ type: 'reading', step: 1 })
+    let payload: { mime: string; data: string }
+    try {
+      payload = await uploadPayload(file)
+    } catch {
+      dispatch({ type: 'read-failed', step: 1, error: ERRORS.fileProblem })
+      return false
+    }
+    const res = await api.read({ ...payload, timeZone: phoneTimeZone() })
+    if (!res.ok) {
+      dispatch({ type: 'read-failed', step: 1, error: res.error })
+      return false
+    }
+    dispatch({ type: 'reading', step: 2 })
+    dispatch({ type: 'read-done', fields: res.fields })
+    return true
+  }, [])
+
+  const setFields = useCallback((fields: ReceiptFields) => dispatch({ type: 'set-fields', fields }), [])
+
+  const match = useCallback(async (wallet: string, force = false) => {
+    const { fields, file, source, match: current } = ref.current
+    if (!fields) return
+    const sample = source === 'sample'
+    const key = matchKey(wallet, fields, sample)
+    if (!force && current.key === key && current.state !== 'error' && current.state !== 'idle') return
+    dispatch({ type: 'match-start', key })
+    const res = await api.match({
+      wallet,
+      receipt: fields,
+      // A receipt typed by hand has no file: its hash is the hash of the typed fields.
+      receiptHash: file?.hash ?? (await manualHash(fields)),
+      sample,
+    })
+    if (res.ok) dispatch({ type: 'match-done', key, options: res.options, suggested: res.suggested })
+    else dispatch({ type: 'match-failed', key, error: res.error })
+  }, [])
+
+  const select = useCallback((signature: string) => dispatch({ type: 'select', signature }), [])
+
+  const sign = useCallback(async (wallet: SigningWallet): Promise<Proof | null> => {
+    const option = selectedOption(ref.current)
+    if (!option) return null
+    dispatch({ type: 'signing', state: 'awaiting_wallet' })
+    let signature: Uint8Array
+    try {
+      signature = await wallet.signMessage(utf8.encode(option.attestation.message))
+    } catch (err) {
+      dispatch({ type: 'signing', state: 'error', error: walletError(err) })
+      return null
+    }
+    dispatch({ type: 'signing', state: 'sending' })
+    const res = await api.attest({
+      wallet: wallet.address,
+      message: option.attestation.message,
+      token: option.attestation.token,
+      signature: fromUint8Array(signature),
+    })
+    if (!res.ok) {
+      dispatch({ type: 'signing', state: 'error', error: res.error })
+      return null
+    }
+    const proof: Proof = {
+      id: res.signature,
+      signature: res.signature,
+      network: res.network,
+      verifyUrl: res.verifyUrl,
+      createdAt: res.createdAt,
+      receiptHash: ref.current.file?.hash ?? (await manualHash(option.valuation.receipt)),
+      valuation: option.valuation,
+    }
+    await saveProof(proof)
+    dispatch({ type: 'signing', state: 'idle' })
+    return proof
+  }, [])
+
+  const reset = useCallback(() => dispatch({ type: 'reset' }), [])
+
+  const value = useMemo<FlowContextValue>(
+    () => ({
+      state,
+      beginWithFile,
+      beginSample,
+      beginManual,
+      read,
+      setFields,
+      match,
+      select,
+      selected: selectedOption(state),
+      sign,
+      reset,
+    }),
+    [state, beginWithFile, beginSample, beginManual, read, setFields, match, select, sign, reset],
+  )
+
+  return <FlowContext.Provider value={value}>{children}</FlowContext.Provider>
+}
+
+/** SHA-256 of the typed fields, for a receipt entered by hand without a file. */
+async function manualHash(fields: ReceiptFields): Promise<string> {
+  const canonical = JSON.stringify([
+    fields.date,
+    fields.time,
+    fields.timeZone,
+    fields.amount,
+    fields.currency,
+    fields.merchant,
+  ])
+  return sha256Hex(utf8.encode(`costsnap manual receipt v1\n${canonical}`))
+}

@@ -6,25 +6,17 @@
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "costsnap",
-    "userInterfaceStyle": "light",
-    "ios": {
-      "supportsTablet": true
-    },
+    "userInterfaceStyle": "dark",
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#0B0B0F",
+        "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
-      "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW"],
+      "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW", "android.permission.RECORD_AUDIO"],
       "predictiveBackGestureEnabled": false,
       "package": "app.costsnap.mobile",
-      "versionCode": 1
-    },
-    "web": {
-      "output": "static",
-      "favicon": "./assets/images/favicon.png"
+      "versionCode": 1,
+      "permissions": ["android.permission.CAMERA"]
     },
     "plugins": [
       [
@@ -36,26 +28,32 @@
       ],
       "expo-font",
       "expo-router",
+      "expo-web-browser",
+      "./plugins/with-release-signing",
+      "expo-localization",
+      "expo-sharing",
+      "expo-asset",
       [
         "expo-splash-screen",
         {
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 200,
+          "imageWidth": 180,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
-          "dark": {
-            "backgroundColor": "#000000"
-          }
+          "backgroundColor": "#000000"
         }
       ],
-      "expo-web-browser",
-      "./plugins/with-release-signing",
-      "expo-localization",
-      "expo-sharing"
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "CostSnap uses the camera to photograph receipts. Photos stay on your phone.",
+          "recordAudioAndroid": false
+        }
+      ]
     ],
     "experiments": {
       "reactCompiler": true,
       "typedRoutes": true
-    }
+    },
+    "backgroundColor": "#000000"
   }
 }

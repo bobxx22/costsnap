@@ -1,41 +1,33 @@
 import {
   DappIdentity,
   SeekerConnect,
-  SeekerSignInPayload,
-  SeekerSignInResult,
+  SeekerConnectError,
   StoredAuthorization,
 } from '@solana-mobile/seeker-connect-react-native'
-import {
-  Address,
-  appendTransactionMessageInstructions,
-  compileTransaction,
-  createTransactionMessage,
-  getBase58Decoder,
-  getTransactionEncoder,
-  Instruction,
-  pipe,
-  setTransactionMessageFeePayer,
-  setTransactionMessageLifetimeUsingBlockhash,
-} from '@solana/kit'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Client, createDefaultClient, SolanaCluster } from '@wallet-ui/react-native-kit'
-import { createContext, PropsWithChildren, useContext, useMemo } from 'react'
+import { createContext, PropsWithChildren, useContext, useMemo, useState } from 'react'
+
+/**
+ * The wallet, through Seeker Connect (Mobile Wallet Adapter underneath): the Seeker's own wallet when there
+ * is one, any MWA wallet otherwise. CostSnap only connects and signs a message; it never asks the wallet to
+ * send a transaction, so an empty wallet works and nothing can be spent.
+ */
 
 export interface SeekerWalletAccount {
-  address: Address
+  address: string
   label: string
 }
 
 export interface SeekerWalletContextValue {
   account?: SeekerWalletAccount
+  /** True while the wallet app is open for a connection. */
+  connecting: boolean
   chain: string
-  client: Client
+  identity: DappIdentity
   connect: () => Promise<SeekerWalletAccount>
   disconnect: () => Promise<void>
-  identity: DappIdentity
-  sendTransactions: (instructions: Instruction[]) => Promise<string>
-  signIn: (payload?: SeekerSignInPayload) => Promise<SeekerSignInResult>
-  signMessages: (message: Uint8Array) => Promise<Uint8Array>
+  /** Signs `message` with the connected account and returns the 64-byte ed25519 signature. */
+  signMessage: (message: Uint8Array) => Promise<Uint8Array>
 }
 
 const SeekerWalletContext = createContext<SeekerWalletContextValue>({} as SeekerWalletContextValue)
@@ -46,12 +38,12 @@ export function useSeekerWallet() {
 
 export function SeekerWalletProvider({
   children,
-  cluster,
+  chain,
   identity,
-}: PropsWithChildren<{ cluster: SolanaCluster; identity: DappIdentity }>) {
-  const chain = cluster.id
+}: PropsWithChildren<{ chain: string; identity: DappIdentity }>) {
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['seeker-authorization', chain], [chain])
+  const [connecting, setConnecting] = useState(false)
   const { data: authorization } = useQuery({
     queryKey,
     queryFn: async () => {
@@ -60,7 +52,6 @@ export function SeekerWalletProvider({
       return restored?.chain === chain ? restored : null
     },
   })
-  const client = useMemo(() => createDefaultClient(cluster), [cluster])
 
   const value = useMemo<SeekerWalletContextValue>(() => {
     const account = toAccount(authorization)
@@ -75,57 +66,48 @@ export function SeekerWalletProvider({
       queryClient.setQueryData(queryKey, next)
     }
 
-    function connected() {
-      if (!account) throw new Error('Connect a wallet first')
-      return account
-    }
-
     return {
       account,
+      connecting,
       chain,
-      client,
+      identity,
       async connect() {
-        const next = await (await seeker()).connect()
-        await setAuthorization(next)
-        return toAccount(next)!
+        setConnecting(true)
+        try {
+          const next = await (await seeker()).connect()
+          await setAuthorization(next)
+          const connected = toAccount(next)
+          if (!connected) throw new SeekerConnectError('authorization-declined', 'The wallet returned no account')
+          return connected
+        } finally {
+          setConnecting(false)
+        }
       },
       async disconnect() {
         await (await seeker()).disconnect()
         await setAuthorization(null)
       },
-      identity,
-      async sendTransactions(instructions) {
-        const { address } = connected()
-        const { value: latestBlockhash } = await client.rpc.getLatestBlockhash().send()
-        const transaction = pipe(
-          createTransactionMessage({ version: 0 }),
-          (message) => setTransactionMessageFeePayer(address, message),
-          (message) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, message),
-          (message) => appendTransactionMessageInstructions(instructions, message),
-          compileTransaction,
-        )
-        const payload = new Uint8Array(getTransactionEncoder().encode(transaction))
-        const [signature] = await (await seeker()).signAndSendTransactions([payload])
-        return getBase58Decoder().decode(signature)
-      },
-      async signIn(payload) {
-        const client = await seeker()
-        const result = await client.signIn(payload)
-        await setAuthorization(await client.restore())
-        return result
-      },
-      async signMessages(message) {
-        const { address } = connected()
-        const [signed] = await (await seeker()).signMessages([address], [message])
-        return signed
+      async signMessage(message) {
+        if (!account) throw new Error('Connect a wallet first')
+        const [signed] = await (await seeker()).signMessages([account.address], [message])
+        return signatureOf(signed)
       },
     }
-  }, [authorization, chain, client, identity, queryClient, queryKey])
+  }, [authorization, chain, connecting, identity, queryClient, queryKey])
 
   return <SeekerWalletContext.Provider value={value}>{children}</SeekerWalletContext.Provider>
 }
 
+/**
+ * Mobile Wallet Adapter returns the signed message: the message followed by the 64-byte signature (some test
+ * wallets return the signature alone). Either way the signature is the last 64 bytes.
+ */
+export function signatureOf(signed: Uint8Array | undefined): Uint8Array {
+  if (!signed || signed.length < 64) throw new Error('The wallet returned no signature')
+  return signed.slice(signed.length - 64)
+}
+
 function toAccount(authorization: StoredAuthorization | null | undefined): SeekerWalletAccount | undefined {
   const account = authorization?.accounts[0]
-  return account ? { address: account.address as Address, label: account.label ?? account.address } : undefined
+  return account ? { address: account.address, label: account.label ?? account.address } : undefined
 }

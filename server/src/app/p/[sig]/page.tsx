@@ -2,7 +2,7 @@ import { createSolanaRpc } from "@solana/kit";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { readAttestation, type ReadAttestation } from "@/lib/attestation-tx";
-import { solanaNetwork, solanaRpcUrl } from "@/lib/env";
+import { historyRpcUrl, solanaNetwork, solanaRpcUrl } from "@/lib/env";
 import { checkPayment, type PaymentCheck } from "@/lib/payment-check";
 import { HashCheck } from "./hash-check";
 import styles from "./proof.module.css";
@@ -81,7 +81,7 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
   const payer = a.sample?.payer ?? a.signer;
   let payment: PaymentCheck | null = null;
   try {
-    payment = await checkPayment(rpc(), a.payment, payer, a.paid.symbol);
+    payment = await checkPayment(createSolanaRpc(historyRpcUrl()), a.payment, payer, a.paid.symbol);
   } catch {
     payment = null;
   }

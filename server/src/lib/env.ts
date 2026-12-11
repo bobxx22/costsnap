@@ -55,6 +55,15 @@ export function solanaRpcUrl(): string {
   return `https://${host}/?api-key=${requireEnv("HELIUS_API_KEY")}`;
 }
 
+/**
+ * JSON-RPC endpoint for payment history: always mainnet (payments and CoinGecko data are mainnet), even when
+ * proofs are written to a test validator through SOLANA_RPC_URL.
+ */
+export function historyRpcUrl(): string {
+  const key = env("HELIUS_API_KEY");
+  return key ? `https://mainnet.helius-rpc.com/?api-key=${key}` : "https://api.mainnet-beta.solana.com";
+}
+
 /** Base of public links such as the proof page. */
 export function publicBaseUrl(): string {
   const explicit = env("PUBLIC_BASE_URL");

@@ -50,7 +50,12 @@ async function copyProject(name = 'app') {
     recursive: true,
   })
 
-  await fs.symlink(path.join(projectRoot, 'node_modules'), path.join(dest, 'node_modules'), 'dir')
+  // Windows creates a junction: a directory symlink needs Developer Mode or admin rights there.
+  await fs.symlink(
+    path.join(projectRoot, 'node_modules'),
+    path.join(dest, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  )
 
   return dest
 }
@@ -79,9 +84,15 @@ async function runTool(project: string, tool: string, args: string[]) {
  * must work off its own location rather than the working directory.
  */
 function reset(project: string, { args = ['--yes'], cwd = tmp, env = {}, stdin = '' } = {}) {
+  // Windows environment names are case-insensitive: drop every spelling of the inherited user agent, or the
+  // runner's own (NPM_CONFIG_USER_AGENT) wins over the one the test passes.
+  const inherited: NodeJS.ProcessEnv = { ...process.env }
+  for (const name of Object.keys(inherited)) {
+    if (name.toLowerCase() === 'npm_config_user_agent') delete inherited[name]
+  }
   const child = run('node', [path.join(project, 'scripts/reset-project.js'), ...args], {
     cwd,
-    env: { ...process.env, npm_config_user_agent: '', ...env },
+    env: { ...inherited, npm_config_user_agent: '', ...env },
   })
 
   child.child.stdin?.end(stdin)

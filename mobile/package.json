@@ -1,8 +1,9 @@
 {
-  "name": "mobile",
+  "name": "costsnap-mobile",
   "scripts": {
     "android": "expo run:android",
     "android:build": "expo prebuild -p android",
+    "apk": "node ./scripts/build-apk.mjs",
     "build": "tsc --noEmit && npm run android:build",
     "ci": "tsc --noEmit && npm run lint:check && npm run format:check && npm run test && npm run android:build",
     "dev": "expo start --clear --dev-client --reset-cache",
@@ -20,9 +21,8 @@
     "test:watch": "vitest",
     "web": "expo start --web"
   },
-  "displayName": "Expo Kit Minimal example",
-  "description": "A minimal template for building a Solana mobile app with Expo, React Native, and Solana Kit.",
-  "usecase": "Mobile",
+  "displayName": "CostSnap",
+  "description": "CostSnap for Android: snap the receipt, lock the rate, prove the spend.",
   "keywords": [
     "expo",
     "mobile-wallet-adapter",

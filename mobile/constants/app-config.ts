@@ -7,7 +7,8 @@ import {
 } from '@wallet-ui/react-native-kit'
 
 export class AppConfig {
-  static identity: DappIdentity = { name: 'CostSnap', uri: 'https://costsnap.vercel.app' }
+  // The wallet shows and checks this URI. Replace with the server's own domain once it is deployed.
+  static identity: DappIdentity = { name: 'CostSnap', uri: 'https://costsnap.example.com' }
   static networks: SolanaCluster[] = [
     createSolanaDevnet({ url: 'https://api.devnet.solana.com' }),
     createSolanaLocalnet({ url: 'http://localhost:8899' }),

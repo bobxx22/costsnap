@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1284 2778" width="1284" height="2778">
+  <defs>
+    <linearGradient id="splashReticleGrad" x1="332" y1="322" x2="692" y2="702" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9945FF"/>
+      <stop offset="100%" stop-color="#14F195"/>
+    </linearGradient>
+    <linearGradient id="splashStripeGrad" x1="512" y1="0" x2="772" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9945FF"/>
+      <stop offset="100%" stop-color="#14F195"/>
+    </linearGradient>
+  </defs>
+  <rect width="1284" height="2778" fill="#000000"/>
+  <!-- Centered emblem container -->
+  <g transform="translate(130, 808)">
+    <g fill="none" stroke="url(#splashReticleGrad)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 332 400 V 336 A 14 14 0 0 1 346 322 H 410"/>
+      <path d="M 614 322 H 678 A 14 14 0 0 1 692 336 V 400"/>
+      <path d="M 332 624 V 688 A 14 14 0 0 0 346 702 H 410"/>
+      <path d="M 614 702 H 678 A 14 14 0 0 0 692 688 V 624"/>
+    </g>
+    <path
+      d="M 412 374 H 612 A 18 18 0 0 1 630 392 V 646 L 601 623 L 572 646 L 543 623 L 512 646 L 481 623 L 452 646 L 423 623 L 394 646 V 392 A 18 18 0 0 1 412 374 Z"
+      fill="#101018"
+      stroke="#FFFFFF"
+      stroke-opacity="0.92"
+      stroke-width="15"
+      stroke-linejoin="round"
+    />
+    <line x1="438" y1="440" x2="548" y2="440" stroke="#FFFFFF" stroke-opacity="0.48" stroke-width="17" stroke-linecap="round"/>
+    <line x1="438" y1="482" x2="514" y2="482" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="17" stroke-linecap="round"/>
+    <line x1="438" y1="528" x2="586" y2="528" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="8" stroke-dasharray="12 14" stroke-linecap="round"/>
+    <line x1="438" y1="576" x2="538" y2="576" stroke="#14F195" stroke-width="24" stroke-linecap="round"/>
+    <circle cx="576" cy="576" r="12" fill="#14F195"/>
+  </g>
+  <!-- Wordmark + security stripe -->
+  <text
+    x="642"
+    y="1618"
+    text-anchor="middle"
+    fill="#FFFFFF"
+    font-family="Geist, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="68"
+    font-weight="700"
+    letter-spacing="-2"
+  >CostSnap</text>
+  <rect x="512" y="1654" width="260" height="4" rx="2" fill="url(#splashStripeGrad)"/>
+  <text
+    x="642"
+    y="1712"
+    text-anchor="middle"
+    fill="#A8AAB2"
+    font-family="Geist, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="28"
+    font-weight="500"
+  >Snap the receipt. Lock the rate. Prove the spend.</text>
+</svg>

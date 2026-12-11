@@ -1,0 +1,211 @@
+/* Thermal Seal, after mobile/src/design/theme.ts: one dark slip, one gradient hairline, mono numbers. */
+.page {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 0 16px 64px;
+}
+
+.stripe {
+  height: 3px;
+  background: linear-gradient(90deg, var(--purple), var(--green));
+  margin: 0 -16px 24px;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.brand {
+  font-weight: 600;
+  font-size: 18px;
+  letter-spacing: -0.3px;
+}
+
+.network {
+  color: var(--text-secondary);
+  font-size: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+
+.title {
+  font-size: 28px;
+  letter-spacing: -0.8px;
+  margin: 48px 0 12px;
+}
+
+.sample {
+  border: 1px solid rgba(245, 184, 65, 0.38);
+  background: rgba(245, 184, 65, 0.13);
+  color: var(--warning);
+  border-radius: 8px;
+  padding: 12px 14px;
+  line-height: 1.5;
+  font-size: 14px;
+}
+
+.slip {
+  background: var(--slip);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.label {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+
+.hero {
+  font-size: clamp(30px, 8vw, 42px);
+  line-height: 1.1;
+  letter-spacing: -1.4px;
+  font-weight: 700;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.rate {
+  font-size: 16px;
+  margin: 0 0 4px;
+}
+
+.step {
+  color: var(--green);
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+
+.muted {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.attribution {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin: 8px 0 0;
+}
+
+.attribution a {
+  color: var(--text-secondary);
+}
+
+.tear {
+  border: 0;
+  border-top: 1px dashed rgba(255, 255, 255, 0.18);
+  margin: 20px 0;
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px 16px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.rows dt {
+  color: var(--text-secondary);
+}
+
+.rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.hash {
+  font-size: 12px;
+}
+
+.checks,
+.limits {
+  margin-top: 28px;
+}
+
+.h2 {
+  font-size: 18px;
+  letter-spacing: -0.3px;
+  margin: 0 0 12px;
+}
+
+.checks ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.ok {
+  color: var(--green);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.bad {
+  color: var(--error);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.limits p {
+  color: var(--text-secondary);
+  line-height: 1.6;
+  font-size: 14px;
+}
+
+.hashCheck {
+  display: grid;
+  gap: 8px;
+}
+
+.drop {
+  display: block;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  padding: 20px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1.5;
+  min-height: 48px;
+}
+
+.drop:focus-within {
+  outline: 2px solid var(--purple);
+  outline-offset: 2px;
+}
+
+.fileInput {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--text-secondary);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .rows {
+    grid-template-columns: 1fr;
+    gap: 2px 0;
+  }
+
+  .rows dd {
+    margin-bottom: 10px;
+  }
+}

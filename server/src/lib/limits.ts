@@ -1,9 +1,17 @@
 /**
- * Request limits and the daily spend cap. Placeholder with the final signatures; the full version keeps
- * shared counters in Supabase with an in-memory fallback.
+ * Request limits and the daily spend cap for reading receipts.
+ *
+ * With SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY set, the counters live in the database (supabase/schema.sql)
+ * and every server instance shares them: each decision is one database function that checks and counts under
+ * a lock. Without the database, or when it fails, this instance counts in its own memory.
+ * Only salted hashes of device ids, IP networks and wallets are kept or sent, never the values themselves.
  */
 
+import { createHmac } from "node:crypto";
+import { DEVICE_HEADER } from "./api";
 import type { UiError } from "./contract";
+import { env, numberEnv } from "./env";
+import { DAY, HOUR, HttpError, fetchJson } from "./http";
 
 export type LimitKind = "read" | "match" | "attest";
 
@@ -18,37 +26,309 @@ export interface ClientKey {
 
 export type LimitResult = { ok: true } | { ok: false; error: UiError };
 
-const LIMIT_ERROR: UiError = { kind: "limit", message: "Daily limit reached. Try again tomorrow.", retryable: false };
-
-const memory = new Map<string, number[]>();
-
-/** Counts one request of `kind` for the client when it is within the limits. */
-export async function takeLimit(kind: LimitKind, key: ClientKey, now: number = Date.now()): Promise<LimitResult> {
-  const id = `${kind}:${key.device ?? key.ip ?? "anon"}`;
-  const day = 24 * 3600_000;
-  const recent = (memory.get(id) ?? []).filter((t) => t > now - day);
-  const max = kind === "read" ? 30 : kind === "attest" ? 20 : 200;
-  if (recent.length >= max) return { ok: false, error: LIMIT_ERROR };
-  recent.push(now);
-  memory.set(id, recent);
-  return { ok: true };
+/**
+ * At most `max` requests of one kind from one device, IP network or wallet, or from everyone together
+ * ("total"), within a rolling window in milliseconds or since 00:00 UTC.
+ */
+interface LimitRule {
+  scope: "device" | "network" | "wallet" | "total";
+  max: number;
+  window: number | "utc_day";
+  error: UiError;
 }
 
-/** Whether the AI reading budget for today still has room. */
-export async function spendAvailable(now: number = Date.now()): Promise<boolean> {
-  void now;
-  return true;
+const limitError = (message: string): UiError => ({ kind: "limit", message, retryable: false });
+
+/** The limits of each kind of request, checked in this order; the first one reached is reported. */
+function limitRules(kind: LimitKind): LimitRule[] {
+  switch (kind) {
+    case "read":
+      return [
+        {
+          scope: "device",
+          max: 30,
+          window: DAY,
+          error: limitError("This phone has read 30 receipts in the last 24 hours. Enter the fields by hand, or try again later."),
+        },
+        {
+          scope: "network",
+          max: 60,
+          window: HOUR,
+          error: limitError("Too many receipts from your network in the last hour. Enter the fields by hand, or try again later."),
+        },
+      ];
+    case "match":
+      return [
+        {
+          scope: "device",
+          max: 200,
+          window: HOUR,
+          error: limitError("Too many payment searches from this phone in the last hour. Try again later."),
+        },
+      ];
+    case "attest":
+      return [
+        {
+          scope: "total",
+          max: numberEnv("ATTEST_DAILY_LIMIT", 300),
+          window: "utc_day",
+          error: limitError("Today's limit of proofs is reached. Try again after 00:00 UTC."),
+        },
+        {
+          scope: "device",
+          max: 20,
+          window: DAY,
+          error: limitError("This phone has written 20 proofs in the last 24 hours. Try again later."),
+        },
+        {
+          scope: "wallet",
+          max: 20,
+          window: DAY,
+          error: limitError("This wallet has written 20 proofs in the last 24 hours. Try again later."),
+        },
+      ];
+  }
 }
 
-/** Records dollars spent on reading a receipt. */
-export async function recordSpend(usd: number, now: number = Date.now()): Promise<void> {
-  void usd;
-  void now;
+/** Dollars per UTC day for reading receipts (AI_BUDGET_DAILY_USD, default 3). */
+function dailyBudgetUsd(): number {
+  return numberEnv("AI_BUDGET_DAILY_USD", 3);
+}
+
+/* ---------- Who is asking, as salted hashes ---------- */
+
+const DEVELOPMENT_SALT = "costsnap development salt, used only when SOLANA_SPONSOR_SECRET is not set";
+
+/** A salted hash of an identifier. The salt is derived from the sponsor secret, so the hashes stay private. */
+export function hashSubject(scope: string, value: string): string {
+  const salt = createHmac("sha256", env("SOLANA_SPONSOR_SECRET") ?? DEVELOPMENT_SALT)
+    .update("costsnap limit subjects v1")
+    .digest();
+  return createHmac("sha256", salt).update(`${scope}\n${value}`).digest("hex").slice(0, 32);
+}
+
+/**
+ * The network an address belongs to: an IPv4 address itself, and for IPv6 its /64 prefix, since one home line
+ * or server holds a whole /64 and could otherwise take a fresh address for every request.
+ */
+export function networkOf(ip: string): string {
+  let bare = ip.trim().toLowerCase();
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(bare);
+  if (bracketed) bare = bracketed[1]!;
+  const v4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(bare);
+  if (v4WithPort) bare = v4WithPort[1]!;
+  bare = bare.replace(/%.*$/, "");
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare);
+  if (mapped) return mapped[1]!;
+  if (!bare.includes(":")) return bare;
+  const [head = "", tail = ""] = bare.split("::");
+  const front = head ? head.split(":") : [];
+  const back = tail ? tail.split(":") : [];
+  const groups = bare.includes("::")
+    ? [...front, ...Array<string>(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back]
+    : front;
+  const prefix = groups
+    .slice(0, 4)
+    .map((g) => g.replace(/^0+(?=.)/, "") || "0")
+    .join(":");
+  return `${prefix}::/64`;
+}
+
+interface Subjects {
+  device: string;
+  network: string | null;
+  wallet: string | null;
+}
+
+/** Without a device id, the network stands in for the device, so leaving the header out gains nothing. */
+function subjectsOf(key: ClientKey): Subjects {
+  const network = key.ip ? networkOf(key.ip) : null;
+  return {
+    device: hashSubject("device", key.device ? `id:${key.device}` : network ? `net:${network}` : "anonymous"),
+    network: network ? hashSubject("network", network) : null,
+    wallet: key.wallet ? hashSubject("wallet", key.wallet) : null,
+  };
 }
 
 /** The client key from request headers: the app's device id and the caller's IP. */
 export function clientKey(headers: Headers, wallet?: string): ClientKey {
-  const device = headers.get("x-costsnap-device")?.trim().slice(0, 64) || null;
+  const device = headers.get(DEVICE_HEADER)?.trim().slice(0, 64) || null;
   const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim() || headers.get("x-real-ip")?.trim() || null;
-  return { device, ip: forwarded, wallet };
+  return { device, ip: forwarded ? forwarded.slice(0, 64) : null, wallet };
+}
+
+/* ---------- Counting in memory ---------- */
+
+const utcDayStart = (now: number) => now - (now % DAY);
+
+class MemoryCounters {
+  private readonly hits = new Map<string, number[]>();
+  private spend = { day: -1, usd: 0 };
+
+  /** Index of the first rule the request would break, or -1 after counting it. */
+  take(kind: LimitKind, subjects: Subjects, rules: LimitRule[], now: number): number {
+    for (const [i, rule] of rules.entries()) {
+      const key = this.key(kind, rule.scope, subjects);
+      if (key === null) continue;
+      const since = rule.window === "utc_day" ? utcDayStart(now) : now - rule.window;
+      const count = (this.hits.get(key) ?? []).filter((t) => (rule.window === "utc_day" ? t >= since : t > since)).length;
+      if (count >= rule.max) return i;
+    }
+    this.add(kind, subjects, now);
+    return -1;
+  }
+
+  /** Counts a request without checking it (the database already did). */
+  add(kind: LimitKind, subjects: Subjects, now: number): void {
+    for (const scope of ["device", "network", "wallet", "total"] as const) {
+      const key = this.key(kind, scope, subjects);
+      if (key === null) continue;
+      const recent = (this.hits.get(key) ?? []).filter((t) => t > now - DAY);
+      recent.push(now);
+      this.hits.set(key, recent);
+    }
+    // Forget idle clients now and then, so the map does not grow without end.
+    if (this.hits.size > 20_000) {
+      for (const [key, times] of this.hits) if (!times.some((t) => t > now - DAY)) this.hits.delete(key);
+    }
+  }
+
+  spentToday(now: number): number {
+    return this.spend.day === utcDayStart(now) ? this.spend.usd : 0;
+  }
+
+  addSpend(usd: number, now: number): void {
+    const day = utcDayStart(now);
+    this.spend = { day, usd: (this.spend.day === day ? this.spend.usd : 0) + usd };
+  }
+
+  private key(kind: LimitKind, scope: LimitRule["scope"], subjects: Subjects): string | null {
+    if (scope === "total") return `${kind}|total`;
+    const subject = subjects[scope];
+    return subject ? `${kind}|${scope}|${subject}` : null;
+  }
+}
+
+const memory = new MemoryCounters();
+
+/* ---------- Counting in the database ---------- */
+
+class SharedCounters {
+  constructor(
+    private readonly url: string,
+    private readonly key: string,
+  ) {}
+
+  private rpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
+    const headers: Record<string, string> = { apikey: this.key };
+    // A legacy service_role key is a JWT and also goes in Authorization; a new secret key goes in apikey only.
+    if (this.key.startsWith("eyJ")) headers.authorization = `Bearer ${this.key}`;
+    return fetchJson<T>((input, init) => fetch(input, init), `${this.url.replace(/\/+$/, "")}/rest/v1/rpc/${name}`, {
+      method: "POST",
+      headers,
+      body: args,
+      timeoutMs: 2_500,
+      retries: 0,
+    });
+  }
+
+  async take(kind: LimitKind, subjects: Subjects, rules: LimitRule[]): Promise<number> {
+    const answer = await this.rpc<{ allowed?: unknown; rule?: unknown }>("costsnap_take_limit", {
+      p_kind: kind,
+      p_device: subjects.device,
+      p_network: subjects.network,
+      p_wallet: subjects.wallet,
+      p_rules: rules.map((r) => ({
+        scope: r.scope,
+        max: r.max,
+        ...(r.window === "utc_day" ? { utc_day: true } : { window_s: Math.round(r.window / 1000) }),
+      })),
+    });
+    if (answer?.allowed === true) return -1;
+    if (answer?.allowed === false && typeof answer.rule === "number" && rules[answer.rule]) return answer.rule;
+    throw new Error("unexpected answer");
+  }
+
+  async spentToday(): Promise<number> {
+    return checkedNumber(await this.rpc<unknown>("costsnap_spend_today", {}));
+  }
+
+  async recordSpend(usd: number): Promise<void> {
+    // The column keeps millionths of a dollar: round up, so the budget never undercounts.
+    const p_usd = Math.ceil(usd * 1e6 - 1e-6) / 1e6;
+    checkedNumber(await this.rpc<unknown>("costsnap_record_spend", { p_usd }));
+  }
+}
+
+function checkedNumber(value: unknown): number {
+  const n = typeof value === "string" ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isFinite(n)) throw new Error("unexpected answer");
+  return n;
+}
+
+function sharedCounters(): SharedCounters | null {
+  const url = env("SUPABASE_URL");
+  const key = env("SUPABASE_SERVICE_ROLE_KEY");
+  return url && key ? new SharedCounters(url, key) : null;
+}
+
+function warnFallback(what: string, err: unknown): void {
+  // Only what failed: never an identifier, a key or a request.
+  const reason = err instanceof HttpError ? err.message : err instanceof Error ? err.name : "error";
+  console.warn(`Limits: ${what} fell back to memory (${reason})`);
+}
+
+/* ---------- The API ---------- */
+
+function result(rules: LimitRule[], broken: number): LimitResult {
+  const rule = rules[broken];
+  return rule ? { ok: false, error: rule.error } : { ok: true };
+}
+
+/**
+ * Counts one request of `kind` for the client when it is within the limits. A refused request counts nowhere.
+ * `now` drives the memory counters; the database uses its own clock.
+ */
+export async function takeLimit(kind: LimitKind, key: ClientKey, now: number = Date.now()): Promise<LimitResult> {
+  const rules = limitRules(kind);
+  const subjects = subjectsOf(key);
+  const shared = sharedCounters();
+  if (shared) {
+    try {
+      const broken = await shared.take(kind, subjects, rules);
+      // Memory keeps counting too, so a later fallback starts from this instance's recent requests.
+      if (broken < 0) memory.add(kind, subjects, now);
+      return result(rules, broken);
+    } catch (err) {
+      warnFallback("limit check", err);
+    }
+  }
+  return result(rules, memory.take(kind, subjects, rules, now));
+}
+
+/** Whether the daily reading budget still has room (spent today, UTC, is below AI_BUDGET_DAILY_USD). */
+export async function spendAvailable(now: number = Date.now()): Promise<boolean> {
+  const budget = dailyBudgetUsd();
+  const shared = sharedCounters();
+  if (shared) {
+    try {
+      return (await shared.spentToday()) < budget;
+    } catch (err) {
+      warnFallback("budget check", err);
+    }
+  }
+  return memory.spentToday(now) < budget;
+}
+
+/** Records dollars spent on reading a receipt. */
+export async function recordSpend(usd: number, now: number = Date.now()): Promise<void> {
+  if (!Number.isFinite(usd) || usd <= 0) return;
+  memory.addSpend(usd, now);
+  const shared = sharedCounters();
+  if (!shared) return;
+  try {
+    await shared.recordSpend(usd);
+  } catch (err) {
+    warnFallback("spend record", err);
+  }
 }

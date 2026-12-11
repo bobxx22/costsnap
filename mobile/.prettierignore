@@ -10,3 +10,5 @@ pnpm-lock.yaml
 agent
 # The design package and the shared contract are kept exactly as delivered
 /src/design
+# Byte copy of server/src/lib/api.ts, kept in its formatting
+/src/api/types.ts

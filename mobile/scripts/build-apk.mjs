@@ -36,6 +36,12 @@ const option = (name, fallback) => args.find((arg) => arg.startsWith(`--${name}=
 // Phones are 64-bit ARM; a few budget ones still run a 32-bit Android (armeabi-v7a). Emulators on a
 // PC (Android Studio, MuMu, BlueStacks, LDPlayer) are x86_64: without their own libraries they fall
 // back to translating ARM code, and React Native then looks for its libraries in the wrong folder.
+// The app talks only to its server; a build without one would quietly point at a placeholder domain.
+if (!process.env.EXPO_PUBLIC_API_URL && !flag('allow-placeholder')) {
+  console.error('Set EXPO_PUBLIC_API_URL to the server (e.g. https://costsnap-proof.vercel.app), or pass --allow-placeholder.')
+  process.exit(1)
+}
+
 const archs = option('archs', 'arm64-v8a,armeabi-v7a,x86_64')
 const output = path.join(root, 'dist', option('out', 'costsnap.apk'))
 

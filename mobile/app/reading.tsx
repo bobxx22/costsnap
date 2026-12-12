@@ -7,20 +7,21 @@ import { blankFields } from '@/src/receipt/files'
 export default function Reading() {
   const router = useRouter()
   const flow = useFlow()
-  const started = useRef(false)
+  const mounted = useRef(true)
+  const startedWith = useRef(flow.state.file)
 
   async function run() {
-    if (await flow.read()) router.replace('/review')
+    // A read that was cancelled or replaced resolves false; and once this screen is gone, it must not navigate.
+    if ((await flow.read()) && mounted.current) router.replace('/review')
   }
 
   useEffect(() => {
-    if (started.current) return
-    started.current = true
-    if (!flow.state.file) {
-      router.replace('/')
-      return
+    mounted.current = true
+    if (!startedWith.current) router.dismissTo('/')
+    else void run()
+    return () => {
+      mounted.current = false
     }
-    void run()
     // Runs once per visit: the file is already kept and hashed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -32,13 +33,13 @@ export default function Reading() {
       error={flow.state.readError}
       onRetry={() => void run()}
       onEnterByHand={() => {
-        // Keep the photo (its hash goes into the proof); only the fields are typed.
+        // Keep the photo (its hash goes into the proof); only the fields are typed. This also cancels the read.
         flow.setFields(blankFields())
         router.replace('/review')
       }}
       onCancel={() => {
         flow.reset()
-        router.replace('/')
+        router.dismissTo('/')
       }}
     />
   )

@@ -1,5 +1,5 @@
-import { useRouter } from 'expo-router'
-import { useEffect } from 'react'
+import { useFocusEffect, useRouter } from 'expo-router'
+import { useCallback, useEffect, useRef } from 'react'
 import { useSeekerWallet } from '@/components/seeker-wallet-provider'
 import { MatchScreen } from '@/src/design/screens/MatchScreen'
 import { ERRORS } from '@/src/flow/errors'
@@ -11,16 +11,21 @@ export default function Match() {
   const wallet = useSeekerWallet()
   const address = wallet.account?.address
   const { fields, match, selected } = flow.state
-  // Stable callback: the search runs again only when the wallet or the confirmed fields change.
+  // Stable callback; it searches only when the wallet or the confirmed fields changed, or the options went stale.
   const runMatch = flow.match
+  const openedWith = useRef(Boolean(fields && address))
 
+  // Only on arrival: a screen still in the stack must not redirect when the flow is reset elsewhere.
   useEffect(() => {
-    if (!fields || !address) {
-      router.replace('/')
-      return
-    }
-    void runMatch(address)
-  }, [address, fields, runMatch, router])
+    if (!openedWith.current) router.dismissTo('/')
+  }, [router])
+
+  // Each time the screen is shown (also when coming back from the result).
+  useFocusEffect(
+    useCallback(() => {
+      if (address) void runMatch(address)
+    }, [address, runMatch]),
+  )
 
   if (!fields) return null
 
@@ -36,7 +41,7 @@ export default function Match() {
       onConfirm={() => {
         if (flow.selected) router.push('/result')
       }}
-      onRetry={() => address && void flow.match(address, true)}
+      onRetry={() => address && void runMatch(address, true)}
       onBack={() => router.back()}
     />
   )

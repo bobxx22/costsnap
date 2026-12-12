@@ -1,10 +1,11 @@
 import { useRouter } from 'expo-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert } from 'react-native'
 import { useSeekerWallet } from '@/components/seeker-wallet-provider'
 import { ReviewScreen } from '@/src/design/screens/ReviewScreen'
 import { walletError } from '@/src/flow/errors'
 import { useFlow } from '@/src/flow/flow-provider'
+import { fieldProblem } from '@/src/flow/fields'
 
 export default function Review() {
   const router = useRouter()
@@ -12,10 +13,12 @@ export default function Review() {
   const wallet = useSeekerWallet()
   const [confirming, setConfirming] = useState(false)
   const fields = flow.state.fields
+  const openedWith = useRef(fields)
 
+  // Only on arrival: a screen still in the stack must not redirect when the flow is reset elsewhere.
   useEffect(() => {
-    if (!fields) router.replace('/')
-  }, [fields, router])
+    if (!openedWith.current) router.dismissTo('/')
+  }, [router])
 
   if (!fields) return null
 
@@ -26,10 +29,17 @@ export default function Review() {
       onChange={(next) => flow.setFields({ ...next, unsure: next.unsure.filter((f) => !changed(fields, next, f)) })}
       onConfirm={() => {
         if (confirming) return
-        if (!(fields.amount > 0)) {
-          Alert.alert('Total', 'Type the total paid on the receipt.')
+        const problem = fieldProblem(fields)
+        if (problem) {
+          Alert.alert('Check the receipt', problem)
           return
         }
+        const normalized = {
+          ...fields,
+          currency: fields.currency.trim().toUpperCase(),
+          time: fields.time?.trim() || null,
+        }
+        if (normalized.currency !== fields.currency || normalized.time !== fields.time) flow.setFields(normalized)
         if (wallet.account) {
           router.push('/match')
           return
@@ -45,10 +55,7 @@ export default function Review() {
           })
           .finally(() => setConfirming(false))
       }}
-      onRetake={() => {
-        flow.reset()
-        router.replace('/capture')
-      }}
+      onRetake={() => router.replace('/capture')}
     />
   )
 }

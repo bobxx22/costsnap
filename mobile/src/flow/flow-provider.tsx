@@ -58,13 +58,18 @@ export function FlowProvider({ children }: PropsWithChildren) {
   useLayoutEffect(() => {
     ref.current = state
   }, [state])
+  // Each read gets a number; a read whose number is no longer current (cancelled, typed by hand, a new receipt)
+  // must not touch the state when its answer arrives.
+  const readRun = useRef(0)
 
   const beginWithFile = useCallback(async (uri: string, mime: string, source: 'camera' | 'file') => {
+    readRun.current++
     const file = await keepReceipt(uri, mime)
     dispatch({ type: 'begin', source, file, fields: null })
   }, [])
 
   const beginSample = useCallback(async () => {
+    readRun.current++
     // The exact bytes of the sample receipt, so its hash is the same on every phone and on the proof page.
     const temp = new File(Paths.cache, 'sample-receipt.png')
     if (!temp.exists) temp.create()
@@ -74,17 +79,22 @@ export function FlowProvider({ children }: PropsWithChildren) {
   }, [])
 
   const beginManual = useCallback(() => {
+    readRun.current++
     dispatch({ type: 'begin', source: 'manual', file: null, fields: blankFields() })
   }, [])
 
   const read = useCallback(async () => {
     const file = ref.current.file
     if (!file) return false
+    const run = ++readRun.current
+    const live = () => run === readRun.current
     dispatch({ type: 'reading', step: 1 })
     let payload: { mime: string; data: string }
     try {
       payload = await uploadPayload(file)
+      if (!live()) return false
     } catch (err) {
+      if (!live()) return false
       console.warn('prepare receipt', err)
       dispatch({
         type: 'read-failed',
@@ -94,6 +104,7 @@ export function FlowProvider({ children }: PropsWithChildren) {
       return false
     }
     const res = await api.read({ ...payload, timeZone: phoneTimeZone() })
+    if (!live()) return false
     if (!res.ok) {
       dispatch({ type: 'read-failed', step: 1, error: res.error })
       return false
@@ -103,14 +114,19 @@ export function FlowProvider({ children }: PropsWithChildren) {
     return true
   }, [])
 
-  const setFields = useCallback((fields: ReceiptFields) => dispatch({ type: 'set-fields', fields }), [])
+  const setFields = useCallback((fields: ReceiptFields) => {
+    readRun.current++
+    dispatch({ type: 'set-fields', fields })
+  }, [])
 
   const match = useCallback(async (wallet: string, force = false) => {
     const { fields, file, source, match: current } = ref.current
     if (!fields) return
     const sample = source === 'sample'
     const key = matchKey(wallet, fields, sample)
-    if (!force && current.key === key && current.state !== 'error' && current.state !== 'idle') return
+    // Options are kept while fresh; after 25 minutes their texts are close to expiring, so search again.
+    const fresh = current.at !== null && Date.now() - current.at < 25 * 60_000
+    if (!force && current.key === key && (current.state === 'loading' || fresh)) return
     dispatch({ type: 'match-start', key })
     const res = await api.match({
       wallet,
@@ -119,7 +135,7 @@ export function FlowProvider({ children }: PropsWithChildren) {
       receiptHash: file?.hash ?? (await manualHash(fields)),
       sample,
     })
-    if (res.ok) dispatch({ type: 'match-done', key, options: res.options, suggested: res.suggested })
+    if (res.ok) dispatch({ type: 'match-done', key, options: res.options, suggested: res.suggested, at: Date.now() })
     else dispatch({ type: 'match-failed', key, error: res.error })
   }, [])
 
@@ -156,12 +172,20 @@ export function FlowProvider({ children }: PropsWithChildren) {
       receiptHash: ref.current.file?.hash ?? (await manualHash(option.valuation.receipt)),
       valuation: option.valuation,
     }
-    await saveProof(proof)
+    try {
+      await saveProof(proof)
+    } catch (err) {
+      // The proof is on chain; only the list on this phone missed it.
+      console.warn('save proof', err)
+    }
     dispatch({ type: 'signing', state: 'idle' })
     return proof
   }, [])
 
-  const reset = useCallback(() => dispatch({ type: 'reset' }), [])
+  const reset = useCallback(() => {
+    readRun.current++
+    dispatch({ type: 'reset' })
+  }, [])
 
   const value = useMemo<FlowContextValue>(
     () => ({

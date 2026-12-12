@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router'
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Alert } from 'react-native'
 import { useSeekerWallet } from '@/components/seeker-wallet-provider'
 import type { Proof } from '@/src/design/contract'
@@ -14,6 +14,8 @@ export default function Home() {
   const wallet = useSeekerWallet()
   const flow = useFlow()
   const [proofs, setProofs] = useState<Proof[]>([])
+  // A double tap must not start the sample twice.
+  const starting = useRef(false)
 
   useFocusEffect(
     useCallback(() => {
@@ -38,12 +40,17 @@ export default function Home() {
       }}
       onScan={() => router.push('/capture')}
       onTrySample={() => {
+        if (starting.current) return
+        starting.current = true
         flow
           .beginSample()
           .then(() => router.push('/review'))
           .catch((err) => {
             console.warn('sample', err)
             Alert.alert('Sample', 'The sample receipt could not be opened.')
+          })
+          .finally(() => {
+            starting.current = false
           })
       }}
       onOpenProof={(id) => router.push({ pathname: '/proof/[id]', params: { id } })}

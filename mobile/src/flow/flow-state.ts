@@ -32,6 +32,8 @@ export interface FlowState {
     error: UiError | null
     /** The wallet and fields the options were found for; a change means searching again. */
     key: string | null
+    /** When the options arrived (ms). Their attestation texts expire on the server after 30 minutes. */
+    at: number | null
   }
   selected: string | null
   signing: ResultScreenProps['signing']
@@ -44,7 +46,7 @@ export const initialState: FlowState = {
   fields: null,
   steps: [],
   readError: null,
-  match: { state: 'idle', options: [], suggested: null, error: null, key: null },
+  match: { state: 'idle', options: [], suggested: null, error: null, key: null, at: null },
   selected: null,
   signing: 'idle',
   signError: null,
@@ -57,7 +59,7 @@ export type FlowAction =
   | { type: 'read-failed'; step: number; error: UiError }
   | { type: 'set-fields'; fields: ReceiptFields }
   | { type: 'match-start'; key: string }
-  | { type: 'match-done'; key: string; options: MatchOption[]; suggested: string | null }
+  | { type: 'match-done'; key: string; options: MatchOption[]; suggested: string | null; at: number }
   | { type: 'match-failed'; key: string; error: UiError }
   | { type: 'select'; signature: string }
   | { type: 'signing'; state: ResultScreenProps['signing']; error?: UiError | null }
@@ -91,7 +93,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'match-start':
       return {
         ...state,
-        match: { state: 'loading', options: [], suggested: null, error: null, key: action.key },
+        match: { state: 'loading', options: [], suggested: null, error: null, key: action.key, at: null },
         selected: null,
         signing: 'idle',
         signError: null,
@@ -106,12 +108,16 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
           suggested: action.suggested,
           error: null,
           key: action.key,
+          at: action.at,
         },
         selected: action.suggested,
       }
     case 'match-failed':
       if (action.key !== state.match.key) return state
-      return { ...state, match: { state: 'error', options: [], suggested: null, error: action.error, key: action.key } }
+      return {
+        ...state,
+        match: { state: 'error', options: [], suggested: null, error: action.error, key: action.key, at: null },
+      }
     case 'select':
       return { ...state, selected: action.signature, signing: 'idle', signError: null }
     case 'signing':

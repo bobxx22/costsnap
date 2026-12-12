@@ -43,7 +43,7 @@ describe('flowReducer', () => {
     const key = matchKey('W', receiptKyivDinner, false)
     let s = flowReducer({ ...begun(), fields: receiptKyivDinner }, { type: 'match-start', key })
     expect(s.match.state).toBe('loading')
-    s = flowReducer(s, { type: 'match-done', key, options: [option(0), option(1)], suggested: null })
+    s = flowReducer(s, { type: 'match-done', key, options: [option(0), option(1)], suggested: null, at: 1 })
     expect(s.match.state).toBe('ready')
     expect(s.selected).toBeNull()
     expect(selectedOption(s)).toBeUndefined()
@@ -54,14 +54,14 @@ describe('flowReducer', () => {
   it('shows "empty" when no payment was found', () => {
     const key = 'k'
     let s = flowReducer(begun(), { type: 'match-start', key })
-    s = flowReducer(s, { type: 'match-done', key, options: [], suggested: null })
+    s = flowReducer(s, { type: 'match-done', key, options: [], suggested: null, at: 1 })
     expect(s.match.state).toBe('empty')
   })
 
   it('ignores an answer for a search that was replaced', () => {
     let s = flowReducer(begun(), { type: 'match-start', key: 'old' })
     s = flowReducer(s, { type: 'match-start', key: 'new' })
-    s = flowReducer(s, { type: 'match-done', key: 'old', options: [option(0)], suggested: 'x' })
+    s = flowReducer(s, { type: 'match-done', key: 'old', options: [option(0)], suggested: 'x', at: 1 })
     expect(s.match.state).toBe('loading')
   })
 

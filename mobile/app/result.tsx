@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useSeekerWallet } from '@/components/seeker-wallet-provider'
 import { ResultScreen } from '@/src/design/screens/ResultScreen'
 import { useFlow } from '@/src/flow/flow-provider'
@@ -9,10 +9,12 @@ export default function Result() {
   const flow = useFlow()
   const wallet = useSeekerWallet()
   const option = flow.selected
+  const openedWith = useRef(Boolean(option))
 
+  // Only on arrival: a screen still in the stack must not redirect when the flow is reset elsewhere.
   useEffect(() => {
-    if (!option) router.replace('/')
-  }, [option, router])
+    if (!openedWith.current) router.dismissTo('/')
+  }, [router])
 
   if (!option) return null
 

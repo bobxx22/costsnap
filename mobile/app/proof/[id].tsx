@@ -11,27 +11,29 @@ import { findProof } from '@/src/storage/proofs'
 export default function ProofRoute() {
   const router = useRouter()
   const flow = useFlow()
+  const { lastProof } = flow
   const { id, fresh } = useLocalSearchParams<{ id: string; fresh?: string }>()
   const [proof, setProof] = useState<Proof | null>(null)
-  // A photo taken in the app for the proof just written: offer to keep it once.
-  const photo = useRef(fresh === '1' && flow.state.source === 'camera' ? (flow.state.file?.uri ?? null) : null)
+  // A photo taken in the app for the proof just written: offer to keep it once, if it is the file the proof names.
+  const photo = useRef(fresh === '1' && flow.state.source === 'camera' ? flow.state.file : null)
 
   useEffect(() => {
     let live = true
-    void findProof(String(id)).then((found) => {
+    void findProof(String(id)).then((stored) => {
       if (!live) return
+      // A proof just written that the phone's list could not keep is still shown once, with its link.
+      const last = lastProof()
+      const found = stored ?? (last && last.id === String(id) ? last : undefined)
       if (found) {
         setProof(found)
-        if (photo.current) {
-          offerToKeepPhoto(photo.current)
-          photo.current = null
-        }
+        if (photo.current && photo.current.hash === found.receiptHash) offerToKeepPhoto(photo.current.uri)
+        photo.current = null
       } else router.dismissTo('/')
     })
     return () => {
       live = false
     }
-  }, [id, router])
+  }, [id, router, lastProof])
 
   if (!proof) return null
 

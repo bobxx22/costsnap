@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { AppConfig } from '@/constants/app-config'
-import type { UiError } from '../design/contract'
+import type { Payment, UiError } from '../design/contract'
+import { paymentExplorerUrl } from '../flow/proof-text'
 import {
   DEVICE_HEADER,
   type AttestRequest,
@@ -62,11 +63,32 @@ export async function post<T>(path: string, body: unknown, timeoutMs: number): P
   }
 }
 
+/** Explorer links are made on the phone from the payment's signature, never taken from the answer. */
+function ownLinks<T extends Payment>(payment: T): T {
+  return { ...payment, explorerUrl: paymentExplorerUrl(payment.signature) ?? '' }
+}
+
+/** A search answer the screens can use: options as a list, each with its own explorer links; otherwise an error. */
+function checkedMatch(res: MatchResponse): MatchResponse {
+  if (!res.ok) return res
+  if (!Array.isArray(res.options) || !(res.suggested === null || typeof res.suggested === 'string')) {
+    return { ok: false, error: NETWORK_ERROR }
+  }
+  return {
+    ...res,
+    options: res.options.map((o) => ({
+      ...o,
+      candidate: { ...o.candidate, payment: ownLinks(o.candidate.payment) },
+      valuation: { ...o.valuation, payment: ownLinks(o.valuation.payment) },
+    })),
+  }
+}
+
 export const api = {
   read: (req: ReadRequest) =>
     post<Extract<ReadResponse, { ok: true }>>('/api/read', req, 45_000) as Promise<ReadResponse>,
-  match: (req: MatchRequest) =>
-    post<Extract<MatchResponse, { ok: true }>>('/api/match', req, 60_000) as Promise<MatchResponse>,
+  match: async (req: MatchRequest) =>
+    checkedMatch((await post<Extract<MatchResponse, { ok: true }>>('/api/match', req, 60_000)) as MatchResponse),
   attest: (req: AttestRequest) =>
     post<Extract<AttestResponse, { ok: true }>>('/api/attest', req, 75_000) as Promise<AttestResponse>,
 }

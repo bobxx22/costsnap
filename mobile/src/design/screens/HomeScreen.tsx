@@ -113,7 +113,7 @@ export function HomeScreen({
             Snap the receipt.{"\n"}Lock the rate.
           </Text>
           <Text style={styles.subheadline}>
-            Tie any paper receipt to the exact Solana payment at that minute's market rate, then sign a proof.
+            Tie any paper receipt to the exact Solana payment at the market rate nearest it, then sign a proof.
           </Text>
 
           <View style={styles.ctaGroup}>

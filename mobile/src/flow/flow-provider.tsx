@@ -19,6 +19,7 @@ import { SAMPLE_RECEIPT_PNG_BASE64 } from '../sample-receipt-data'
 import { saveProof } from '../storage/proofs'
 import { ERRORS, walletError } from './errors'
 import { flowReducer, initialState, matchKey, selectedOption, type FlowState, type Source } from './flow-state'
+import { proofTextProblem } from './proof-text'
 
 export interface SigningWallet {
   address: string
@@ -40,6 +41,8 @@ export interface FlowContextValue {
   selected: MatchOption | undefined
   /** Signs the selected option in the wallet and writes the proof. Resolves the stored proof or null. */
   sign: (wallet: SigningWallet) => Promise<Proof | null>
+  /** The proof written last on this phone, even if it could not be saved to the list. */
+  lastProof: () => Proof | null
   reset: () => void
 }
 
@@ -61,6 +64,7 @@ export function FlowProvider({ children }: PropsWithChildren) {
   // Each read gets a number; a read whose number is no longer current (cancelled, typed by hand, a new receipt)
   // must not touch the state when its answer arrives.
   const readRun = useRef(0)
+  const written = useRef<Proof | null>(null)
 
   const beginWithFile = useCallback(async (uri: string, mime: string, source: 'camera' | 'file') => {
     readRun.current++
@@ -123,18 +127,14 @@ export function FlowProvider({ children }: PropsWithChildren) {
     const { fields, file, source, match: current } = ref.current
     if (!fields) return
     const sample = source === 'sample'
-    const key = matchKey(wallet, fields, sample)
+    // A receipt typed by hand has no file: its hash is the hash of the typed fields.
+    const receiptHash = file?.hash ?? (await manualHash(fields))
+    const key = matchKey(wallet, fields, sample, receiptHash)
     // Options are kept while fresh; after 25 minutes their texts are close to expiring, so search again.
     const fresh = current.at !== null && Date.now() - current.at < 25 * 60_000
     if (!force && current.key === key && (current.state === 'loading' || fresh)) return
-    dispatch({ type: 'match-start', key })
-    const res = await api.match({
-      wallet,
-      receipt: fields,
-      // A receipt typed by hand has no file: its hash is the hash of the typed fields.
-      receiptHash: file?.hash ?? (await manualHash(fields)),
-      sample,
-    })
+    dispatch({ type: 'match-start', key, receiptHash })
+    const res = await api.match({ wallet, receipt: fields, receiptHash, sample })
     if (res.ok) dispatch({ type: 'match-done', key, options: res.options, suggested: res.suggested, at: Date.now() })
     else dispatch({ type: 'match-failed', key, error: res.error })
   }, [])
@@ -142,8 +142,28 @@ export function FlowProvider({ children }: PropsWithChildren) {
   const select = useCallback((signature: string) => dispatch({ type: 'select', signature }), [])
 
   const sign = useCallback(async (wallet: SigningWallet): Promise<Proof | null> => {
-    const option = selectedOption(ref.current)
+    // Everything the proof is about is taken now: the screens may move on while the wallet and Solana answer.
+    const current = ref.current
+    const option = selectedOption(current)
     if (!option) return null
+    const receiptHash = current.match.receiptHash
+    const problem =
+      receiptHash === null || (current.file !== null && current.file.hash !== receiptHash)
+        ? 'mismatch'
+        : proofTextProblem(option.attestation.message, {
+            wallet: wallet.address,
+            payment: option.candidate.payment.signature,
+            receiptHash,
+            sample: current.source === 'sample',
+          })
+    if (problem !== null || receiptHash === null) {
+      dispatch({
+        type: 'signing',
+        state: 'error',
+        error: problem === 'other_wallet' ? ERRORS.otherWallet : ERRORS.proofMismatch,
+      })
+      return null
+    }
     dispatch({ type: 'signing', state: 'awaiting_wallet' })
     let signature: Uint8Array
     try {
@@ -169,9 +189,10 @@ export function FlowProvider({ children }: PropsWithChildren) {
       network: res.network,
       verifyUrl: res.verifyUrl,
       createdAt: res.createdAt,
-      receiptHash: ref.current.file?.hash ?? (await manualHash(option.valuation.receipt)),
+      receiptHash,
       valuation: option.valuation,
     }
+    written.current = proof
     try {
       await saveProof(proof)
     } catch (err) {
@@ -187,6 +208,8 @@ export function FlowProvider({ children }: PropsWithChildren) {
     dispatch({ type: 'reset' })
   }, [])
 
+  const lastProof = useCallback(() => written.current, [])
+
   const value = useMemo<FlowContextValue>(
     () => ({
       state,
@@ -199,9 +222,10 @@ export function FlowProvider({ children }: PropsWithChildren) {
       select,
       selected: selectedOption(state),
       sign,
+      lastProof,
       reset,
     }),
-    [state, beginWithFile, beginSample, beginManual, read, setFields, match, select, sign, reset],
+    [state, beginWithFile, beginSample, beginManual, read, setFields, match, select, sign, lastProof, reset],
   )
 
   return <FlowContext.Provider value={value}>{children}</FlowContext.Provider>

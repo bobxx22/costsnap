@@ -40,8 +40,8 @@ describe('flowReducer', () => {
   })
 
   it('preselects only what the server suggested', () => {
-    const key = matchKey('W', receiptKyivDinner, false)
-    let s = flowReducer({ ...begun(), fields: receiptKyivDinner }, { type: 'match-start', key })
+    const key = matchKey('W', receiptKyivDinner, false, file.hash)
+    let s = flowReducer({ ...begun(), fields: receiptKyivDinner }, { type: 'match-start', key, receiptHash: file.hash })
     expect(s.match.state).toBe('loading')
     s = flowReducer(s, { type: 'match-done', key, options: [option(0), option(1)], suggested: null, at: 1 })
     expect(s.match.state).toBe('ready')
@@ -53,14 +53,14 @@ describe('flowReducer', () => {
 
   it('shows "empty" when no payment was found', () => {
     const key = 'k'
-    let s = flowReducer(begun(), { type: 'match-start', key })
+    let s = flowReducer(begun(), { type: 'match-start', key, receiptHash: file.hash })
     s = flowReducer(s, { type: 'match-done', key, options: [], suggested: null, at: 1 })
     expect(s.match.state).toBe('empty')
   })
 
   it('ignores an answer for a search that was replaced', () => {
-    let s = flowReducer(begun(), { type: 'match-start', key: 'old' })
-    s = flowReducer(s, { type: 'match-start', key: 'new' })
+    let s = flowReducer(begun(), { type: 'match-start', key: 'old', receiptHash: file.hash })
+    s = flowReducer(s, { type: 'match-start', key: 'new', receiptHash: file.hash })
     s = flowReducer(s, { type: 'match-done', key: 'old', options: [option(0)], suggested: 'x', at: 1 })
     expect(s.match.state).toBe('loading')
   })
@@ -71,17 +71,40 @@ describe('flowReducer', () => {
       state: 'error',
       error: { kind: 'sign_rejected', message: 'x', retryable: true },
     })
-    s = flowReducer(s, { type: 'match-start', key: 'k' })
+    s = flowReducer(s, { type: 'match-start', key: 'k', receiptHash: file.hash })
     expect(s.signing).toBe('idle')
     expect(s.signError).toBeNull()
     expect(s.selected).toBeNull()
   })
 
-  it('search key changes with the wallet, the fields and the sample flag', () => {
-    const a = matchKey('W1', receiptKyivDinner, false)
-    expect(matchKey('W2', receiptKyivDinner, false)).not.toBe(a)
-    expect(matchKey('W1', { ...receiptKyivDinner, amount: 1841 }, false)).not.toBe(a)
-    expect(matchKey('W1', receiptKyivDinner, true)).not.toBe(a)
-    expect(matchKey('W1', { ...receiptKyivDinner, merchant: 'Other' }, false)).toBe(a)
+  it('search key changes with the wallet, the fields, the sample flag and the receipt file', () => {
+    const a = matchKey('W1', receiptKyivDinner, false, file.hash)
+    expect(matchKey('W2', receiptKyivDinner, false, file.hash)).not.toBe(a)
+    expect(matchKey('W1', { ...receiptKyivDinner, amount: 1841 }, false, file.hash)).not.toBe(a)
+    expect(matchKey('W1', receiptKyivDinner, true, file.hash)).not.toBe(a)
+    expect(matchKey('W1', receiptKyivDinner, false, 'b'.repeat(64))).not.toBe(a)
+    expect(matchKey('W1', { ...receiptKyivDinner, merchant: 'Other' }, false, file.hash)).toBe(a)
+  })
+
+  it('keeps the receipt file a search was made for through its answer', () => {
+    const key = matchKey('W', receiptKyivDinner, false, file.hash)
+    let s = flowReducer({ ...begun(), fields: receiptKyivDinner }, { type: 'match-start', key, receiptHash: file.hash })
+    s = flowReducer(s, { type: 'match-done', key, options: [option(0)], suggested: null, at: 1 })
+    expect(s.match.receiptHash).toBe(file.hash)
+    s = flowReducer(s, { type: 'match-failed', key, error: { kind: 'network', message: 'x', retryable: true } })
+    expect(s.match.receiptHash).toBe(file.hash)
+  })
+
+  it('does not take an answer for an earlier photo of the same receipt', () => {
+    const photoA = matchKey('W', receiptKyivDinner, false, 'a'.repeat(64))
+    const photoB = matchKey('W', receiptKyivDinner, false, 'b'.repeat(64))
+    let s = flowReducer(
+      { ...begun(), fields: receiptKyivDinner },
+      { type: 'match-start', key: photoA, receiptHash: 'a'.repeat(64) },
+    )
+    s = flowReducer(s, { type: 'match-start', key: photoB, receiptHash: 'b'.repeat(64) })
+    s = flowReducer(s, { type: 'match-done', key: photoA, options: [option(0)], suggested: 'x', at: 1 })
+    expect(s.match.state).toBe('loading')
+    expect(s.match.receiptHash).toBe('b'.repeat(64))
   })
 })

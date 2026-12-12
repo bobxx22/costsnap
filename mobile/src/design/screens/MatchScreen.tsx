@@ -176,7 +176,7 @@ export function MatchScreen({
               <ActivityIndicator size="small" color={theme.colors.accentGreen} />
               <Text style={styles.stateTitle}>Searching outgoing payments</Text>
               <Text style={styles.stateCopy}>
-                Checking your wallet activity near the receipt time and converting each payment at that minute's market rate.
+                Checking your wallet activity near the receipt time and converting each payment at the market rate nearest it.
               </Text>
             </View>
           </ReceiptSlip>

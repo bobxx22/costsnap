@@ -17,7 +17,9 @@
  *   keyAlias=costsnap
  *   keyPassword=...
  *
- * Without that file the APK is signed with the debug keystore and the script says so.
+ * Without that file the APK is signed with the debug keystore and the script says so. A test build that may talk plain
+ * http (COSTSNAP_ALLOW_CLEARTEXT=1) or to a server that is not https is always signed with the debug keystore, so it
+ * can never pass for the release app or replace it on a phone.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -53,7 +55,16 @@ function run(command, commandArgs, options = {}) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
+const testBuild =
+  process.env.COSTSNAP_ALLOW_CLEARTEXT === '1' || !(process.env.EXPO_PUBLIC_API_URL ?? '').startsWith('https://')
+
 function keystoreEnv() {
+  if (testBuild) {
+    console.warn(
+      '\n! A test build (plain http or no https server): signed with the debug keystore, not the release key.',
+    )
+    return {}
+  }
   const file =
     process.env.COSTSNAP_KEYSTORE_PROPERTIES ?? path.join(os.homedir(), '.config', 'costsnap', 'keystore.properties')
   if (!fs.existsSync(file)) {

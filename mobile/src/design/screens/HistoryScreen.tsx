@@ -89,7 +89,7 @@ export function HistoryScreen({ proofs, onOpenProof, onScan }: HistoryScreenProp
               </View>
               <Text style={styles.emptyTitle}>No proofs yet</Text>
               <Text style={styles.emptySub}>
-                Snap a paper receipt, match the Solana payment, and lock that minute's rate into a shareable proof.
+                Snap a paper receipt, match the Solana payment, and lock its market rate into a shareable proof.
               </Text>
               <Button
                 label="Scan receipt"

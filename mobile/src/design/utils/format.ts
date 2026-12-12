@@ -159,10 +159,47 @@ export function formatIsoDateTime(iso: string, timeZone?: string): string {
   }
 }
 
-/** Detect demo/sample receipts so the UI always displays an honest SAMPLE tag. */
+/**
+ * Detect demo/sample receipts so the UI always displays an honest SAMPLE tag. Demo receipts are marked with the
+ * word SAMPLE in capitals; a real merchant such as "Sample Coffee Roasters" is not one.
+ */
 export function isSampleReceipt(receipt: ReceiptFields): boolean {
   if (!receipt.merchant) return false;
-  return /\bSAMPLE\b/i.test(receipt.merchant);
+  return /\bSAMPLE\b/.test(receipt.merchant);
+}
+
+/** ISO 4217 currencies printed with three decimals. */
+const THREE_DECIMALS = new Set(["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]);
+
+/**
+ * A typed total as a number: "1,234.50", "1.234,50", "1 234,50" and "1,234" all read as one thousand two hundred
+ * and thirty-four. The last of two different separators is the decimal one; a separator used twice, or once before
+ * exactly three digits, groups thousands (except in currencies with three decimals). NaN when it is not a number.
+ */
+export function parseAmountInput(text: string, currency = ""): number {
+  const compact = text.replace(/[\s\u00a0\u202f'’]/g, "");
+  if (compact === "") return NaN;
+  if (!/^[0-9.,]+$/.test(compact)) return NaN;
+  const lastDot = compact.lastIndexOf(".");
+  const lastComma = compact.lastIndexOf(",");
+  let normalized: string;
+  if (lastDot >= 0 && lastComma >= 0) {
+    const decimal = lastDot > lastComma ? "." : ",";
+    const grouping = decimal === "." ? "," : ".";
+    const parts = compact.split(grouping).join("");
+    if (parts.split(decimal).length > 2) return NaN;
+    normalized = parts.replace(decimal, ".");
+  } else if (lastDot >= 0 || lastComma >= 0) {
+    const sep = lastDot >= 0 ? "." : ",";
+    const pieces = compact.split(sep);
+    const afterLast = pieces[pieces.length - 1] ?? "";
+    const grouping =
+      pieces.length > 2 || (afterLast.length === 3 && !THREE_DECIMALS.has(currency.trim().toUpperCase()));
+    normalized = grouping ? pieces.join("") : pieces.join(".");
+  } else {
+    normalized = compact;
+  }
+  return Number(normalized);
 }
 
 /** Display merchant name cleanly with fallback when receipt had no venue printed. */

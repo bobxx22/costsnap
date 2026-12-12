@@ -15,6 +15,16 @@ export const ERRORS = {
     retryable: true,
   },
   fileProblem: { kind: 'unknown', message: 'This file could not be opened. Try a photo or a PDF.', retryable: false },
+  proofMismatch: {
+    kind: 'unknown',
+    message: 'This proof does not match the receipt and payment on screen. Go back and match again.',
+    retryable: false,
+  },
+  otherWallet: {
+    kind: 'unknown',
+    message: 'This proof was prepared for another wallet. Connect that wallet, or match again.',
+    retryable: false,
+  },
   noPayments: {
     kind: 'no_payments',
     message: 'No outgoing payment from this wallet near that time.',

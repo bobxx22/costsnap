@@ -1,6 +1,6 @@
 /**
  * ResultScreen — Hero screen of CostSnap (Thermal Seal).
- * Shows one arm's-length fiat total locked at the payment minute's rate,
+ * Shows one arm's-length fiat total locked at the rate nearest the payment,
  * explicit granularity + CoinGecko attribution, onchain payment anchor,
  * comparison against day-average / today rates, and signing CTA.
  */
@@ -76,7 +76,7 @@ export function ResultScreen({
       ? "Approve the signature request in your wallet."
       : signing === "sending"
         ? "Submitting receipt hash and locked rate snapshot."
-        : "Only the receipt SHA-256 hash goes onchain. Photo stays on your device.";
+        : "Public on Solana for good: your wallet, the totals, times, payment, rate and the receipt's SHA-256. Never the photo.";
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
@@ -178,7 +178,7 @@ export function ResultScreen({
 
             {hasComparisons ? (
               <View style={styles.compareBlock}>
-                <Text style={styles.compareTitle}>If booked without minute rate</Text>
+                <Text style={styles.compareTitle}>If booked at another rate</Text>
                 <View style={styles.compareGrid}>
                   {hasDayAverage ? (
                     <View style={styles.compareCell}>

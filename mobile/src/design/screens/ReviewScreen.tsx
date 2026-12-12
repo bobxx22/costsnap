@@ -25,7 +25,7 @@ import { ReceiptSlip } from "../components/ReceiptSlip";
 import { SampleBadge } from "../components/SampleBadge";
 import { ScreenHeader } from "../components/ScreenHeader";
 import { theme } from "../theme";
-import { isSampleReceipt } from "../utils/format";
+import { isSampleReceipt, parseAmountInput } from "../utils/format";
 
 type UnsureKey = ReceiptFields["unsure"][number];
 
@@ -65,8 +65,8 @@ export function ReviewScreen({
 
   // Sync draft when fields object changes externally (e.g. switching gallery presets)
   useEffect(() => {
-    const parsedDraft = Number(amountDraft.replace(",", "."));
-    if (Number.isFinite(fields.amount) && parsedDraft !== fields.amount) {
+    const parsedDraft = parseAmountInput(amountDraft, fields.currency);
+    if (Number.isFinite(fields.amount) && parsedDraft !== fields.amount && !(Number.isNaN(parsedDraft) && fields.amount === 0)) {
       setAmountDraft(fields.amount > 0 ? String(fields.amount) : "");
     }
   }, [fields.amount]);
@@ -89,15 +89,10 @@ export function ReviewScreen({
   };
 
   const handleAmountChange = (raw: string) => {
-    const cleaned = raw.replace(/[^0-9.,]/g, "");
+    const cleaned = raw.replace(/[^0-9.,\s]/g, "");
     setAmountDraft(cleaned);
-    const normalized = cleaned.replace(",", ".");
-    const parsed = Number(normalized);
-    if (normalized === "" || Number.isNaN(parsed)) {
-      patchField("amount", 0, "amount");
-    } else if (Number.isFinite(parsed)) {
-      patchField("amount", parsed, "amount");
-    }
+    const parsed = parseAmountInput(cleaned, fields.currency);
+    patchField("amount", Number.isFinite(parsed) ? parsed : 0, "amount");
   };
 
   const handleCurrencySelect = (code: string) => {

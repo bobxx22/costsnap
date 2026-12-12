@@ -30,8 +30,10 @@ export interface FlowState {
     options: MatchOption[]
     suggested: string | null
     error: UiError | null
-    /** The wallet and fields the options were found for; a change means searching again. */
+    /** The wallet, fields and receipt file the options were found for; a change means searching again. */
     key: string | null
+    /** SHA-256 of the receipt file the search was made for: the one its texts name. */
+    receiptHash: string | null
     /** When the options arrived (ms). Their attestation texts expire on the server after 30 minutes. */
     at: number | null
   }
@@ -46,7 +48,7 @@ export const initialState: FlowState = {
   fields: null,
   steps: [],
   readError: null,
-  match: { state: 'idle', options: [], suggested: null, error: null, key: null, at: null },
+  match: { state: 'idle', options: [], suggested: null, error: null, key: null, receiptHash: null, at: null },
   selected: null,
   signing: 'idle',
   signError: null,
@@ -58,7 +60,7 @@ export type FlowAction =
   | { type: 'read-done'; fields: ReceiptFields }
   | { type: 'read-failed'; step: number; error: UiError }
   | { type: 'set-fields'; fields: ReceiptFields }
-  | { type: 'match-start'; key: string }
+  | { type: 'match-start'; key: string; receiptHash: string }
   | { type: 'match-done'; key: string; options: MatchOption[]; suggested: string | null; at: number }
   | { type: 'match-failed'; key: string; error: UiError }
   | { type: 'select'; signature: string }
@@ -93,7 +95,15 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'match-start':
       return {
         ...state,
-        match: { state: 'loading', options: [], suggested: null, error: null, key: action.key, at: null },
+        match: {
+          state: 'loading',
+          options: [],
+          suggested: null,
+          error: null,
+          key: action.key,
+          receiptHash: action.receiptHash,
+          at: null,
+        },
         selected: null,
         signing: 'idle',
         signError: null,
@@ -108,6 +118,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
           suggested: action.suggested,
           error: null,
           key: action.key,
+          receiptHash: state.match.receiptHash,
           at: action.at,
         },
         selected: action.suggested,
@@ -116,7 +127,15 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
       if (action.key !== state.match.key) return state
       return {
         ...state,
-        match: { state: 'error', options: [], suggested: null, error: action.error, key: action.key, at: null },
+        match: {
+          state: 'error',
+          options: [],
+          suggested: null,
+          error: action.error,
+          key: action.key,
+          receiptHash: state.match.receiptHash,
+          at: null,
+        },
       }
     case 'select':
       return { ...state, selected: action.signature, signing: 'idle', signError: null }
@@ -132,7 +151,20 @@ export function selectedOption(state: FlowState): MatchOption | undefined {
   return state.match.options.find((o) => o.candidate.payment.signature === state.selected)
 }
 
-/** Identifies a search: the same wallet and the same confirmed fields give the same answer. */
-export function matchKey(wallet: string, fields: ReceiptFields, sample: boolean): string {
-  return JSON.stringify([wallet, sample, fields.date, fields.time, fields.timeZone, fields.amount, fields.currency])
+/**
+ * Identifies a search: the same wallet, the same confirmed fields and the same receipt file give the same answer.
+ * The file is part of it because the texts to sign name the file's hash: an answer for an earlier photo of the same
+ * receipt must not be taken for the current one.
+ */
+export function matchKey(wallet: string, fields: ReceiptFields, sample: boolean, receiptHash: string): string {
+  return JSON.stringify([
+    wallet,
+    sample,
+    fields.date,
+    fields.time,
+    fields.timeZone,
+    fields.amount,
+    fields.currency,
+    receiptHash,
+  ])
 }

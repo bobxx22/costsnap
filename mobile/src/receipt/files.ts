@@ -31,14 +31,28 @@ function extensionOf(mime: string): string {
   return 'jpg'
 }
 
-/** Copies the photo or file into the app's documents (named by its hash) and hashes it. */
+/**
+ * Copies the photo or file into the app's documents (named by its hash) and hashes it. Only the receipt in hand is
+ * kept: the files of earlier receipts are deleted, since nothing in the app opens them again (the proof keeps only
+ * the hash, and a photo is offered to the gallery right after its proof).
+ */
 export async function keepReceipt(sourceUri: string, mime: string): Promise<ReceiptFile> {
   const source = new File(sourceUri)
   const bytes = await source.bytes()
   const hash = sha256Hex(bytes)
   const dir = new Directory(Paths.document, 'receipts')
   if (!dir.exists) dir.create({ intermediates: true })
-  const kept = new File(dir, `${hash}.${extensionOf(mime)}`)
+  const name = `${hash}.${extensionOf(mime)}`
+  for (const entry of dir.list()) {
+    if (entry instanceof File && entry.name !== name) {
+      try {
+        entry.delete()
+      } catch (err) {
+        console.warn('old receipt', err)
+      }
+    }
+  }
+  const kept = new File(dir, name)
   if (!kept.exists) await source.copy(kept)
   return { uri: kept.uri, mime, hash }
 }
@@ -69,7 +83,10 @@ export function phoneTimeZone(): string {
   return getCalendars()[0]?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC'
 }
 
-/** Empty fields for typing a receipt by hand: today, the phone's zone and currency. */
+/**
+ * Fields for typing a receipt by hand: today, the phone's zone and currency as a start, marked to check, since a
+ * wrong day or currency would search the wrong payments.
+ */
 export function blankFields(now: Date = new Date()): ReceiptFields {
   const zone = phoneTimeZone()
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -85,6 +102,6 @@ export function blankFields(now: Date = new Date()): ReceiptFields {
     amount: 0,
     currency: getLocales()[0]?.currencyCode ?? 'USD',
     merchant: null,
-    unsure: [],
+    unsure: ['date', 'currency'],
   }
 }

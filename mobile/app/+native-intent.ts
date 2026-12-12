@@ -2,7 +2,16 @@
  * Android opens the app with a share intent ("Share to CostSnap") or a deep link. Share intents carry no route,
  * so anything that is not one of the app's own paths starts at Home; the shared file is picked up there.
  */
-const ROUTES = ['/', '/capture', '/reading', '/review', '/match', '/result', '/history', '/dev/gallery']
+const ROUTES = [
+  '/',
+  '/capture',
+  '/reading',
+  '/review',
+  '/match',
+  '/result',
+  '/history',
+  ...(__DEV__ ? ['/dev/gallery'] : []),
+]
 
 export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
   try {

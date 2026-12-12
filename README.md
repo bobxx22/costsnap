@@ -4,8 +4,8 @@
 
 You paid for the team dinner, the hotel or the hardware in USDC or SOL, and now you have to report what it cost in the
 currency on the receipt. CostSnap is an Android app that ties the paper receipt to the exact Solana payment, prices that
-payment at the market rate nearest the payment with CoinGecko data (1-minute for SOL, 5-minute or hourly for
-stablecoins, always labelled), and lets you sign a proof anyone can check from a link.
+payment at the market rate nearest the payment with CoinGecko data (1-minute where the data has it, otherwise
+5-minute or hourly, always labelled), and lets you sign a proof anyone can check from a link.
 
 For DAO contributors and freelancers who pay in crypto and get reimbursed or audited in fiat.
 
@@ -20,8 +20,8 @@ For DAO contributors and freelancers who pay in crypto and get reimbursed or aud
 
 1. **Connect** your wallet (Seed Vault on a Seeker, or Phantom, Solflare and other Mobile Wallet Adapter wallets).
 2. **Snap** the receipt, or pick a photo or PDF. The file is kept on the phone; only its SHA-256 goes into the proof.
-3. **Read**: a downscaled copy goes to the server once, which reads the date, time, total, currency and merchant and
-   keeps nothing. You correct anything before going on.
+3. **Read**: a downscaled copy of a photo, or a PDF as it is, goes to the server once; it reads the date, time,
+   total, currency and merchant and keeps nothing. You correct anything before going on.
 4. **Match**: the server finds the outgoing payments of your wallet around the receipt time (USDC, USDT, SOL), values
    each one in the receipt currency at the market rate nearest its time and ranks them. SKR, the Seeker token, counts
    as a payment too. The best one is preselected only when it is clearly the best; otherwise you choose. When some
@@ -124,7 +124,8 @@ the Supabase SQL editor first).
 - **Matching** is tested on the cases that break naive matchers: a card or network fee included in the paid amount, two
   payments of a similar amount minutes apart (nothing is preselected; you choose), a receipt in another currency than the
   payment (EUR receipt paid in USDC, UAH receipt paid in SOL), and the receipt's time zone (the same wall-clock time in
-  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 226 server tests.
+  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 234 server tests and
+  34 app tests.
 - **The judge path** runs end to end on an Android emulator with the Mobile Wallet Adapter test wallet: sample, connect,
   match, sign, proof (`mobile/e2e/sample-path.sh`, 11 checks).
 - **Reading** was checked on made-up SAMPLE receipts (a PDF and a photo-like PNG): right date, time, total, currency and
@@ -132,9 +133,11 @@ the Supabase SQL editor first).
 
 ## Privacy and limits
 
-- The receipt photo never leaves the phone except as a downscaled copy sent once for reading; the server does not store
-  it or log it. Only the SHA-256 goes on chain. The merchant name is not written on chain. On the phone only the
-  receipt in hand is kept, and the app's data is not included in Android backups.
+- The receipt never leaves the phone except as a copy sent once for reading (a downscaled photo, or the PDF as it
+  is); the server does not store it or log it. Only its SHA-256 goes on chain. The merchant name is not written on
+  chain. On the phone only the receipt in hand is kept (earlier receipts and the copies the camera, the picker and
+  resizing leave in the cache are deleted), and the app's data is left out of Android cloud backups and of transfers
+  to a new phone.
 - The receipt is read by Claude (`claude-haiku-5-5`, Anthropic). Only the date, time, total, currency and merchant are
   extracted; buyer names and card numbers are not.
 - A proof is public by design and permanent: it links your wallet to the receipt's total, date, time and time zone,
@@ -145,9 +148,10 @@ the Supabase SQL editor first).
 - Requests are limited per phone, per network and per wallet, with daily totals for payment searches and for proofs
   (the sample has its own small quota), and reading has a daily spending cap. Each server instance also stops
   searches of people's own receipts once it has made its daily number of CoinGecko calls (the sample keeps working).
-  The day's proofs are also counted on chain from the transactions the fee key paid for, so that cap holds on every
-  server instance, and a text already on chain is never written twice. The API refuses requests from other sites'
-  pages and anything not sent as JSON.
+  The day's proofs are also counted on chain from the transactions the fee key paid for, sample proofs and proofs of
+  people's own receipts apart, so those caps hold on every server instance; a retry of a text already on chain gets
+  that proof back instead of a second one. The API refuses requests from other sites' pages and anything not sent as
+  JSON.
 
 ## What was built when
 

@@ -3,6 +3,7 @@ import { address, createSolanaRpc } from "@solana/kit";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
+import { fiatDecimals } from "@/lib/attestation";
 import { readAttestation, sponsorAddresses, type ReadAttestation } from "@/lib/attestation-tx";
 import { env, historyRpcUrl, solanaNetwork, solanaRpcUrl } from "@/lib/env";
 import { cached, MINUTE, sharedCache } from "@/lib/http";
@@ -43,8 +44,9 @@ function short(value: string, head = 6, tail = 6) {
   return value.length > head + tail + 1 ? `${value.slice(0, head)}…${value.slice(-tail)}` : value;
 }
 
-function money(value: number) {
-  return new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+function money(value: number, currency: string) {
+  const digits = fiatDecimals(currency);
+  return new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
 }
 
 function stepLabel(g: string) {
@@ -179,7 +181,7 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
       <section className={styles.slip}>
         <p className={styles.label}>Value of the payment in the receipt currency</p>
         <p className={`mono ${styles.hero}`}>
-          {money(a.value.amount)} {a.value.currency}
+          {money(a.value.amount, a.value.currency)} {a.value.currency}
         </p>
         <p className={`mono ${styles.rate}`}>
           1 {a.paid.symbol} = {a.rate.fiat} {a.rate.currency} ({a.rate.usd} USD)
@@ -208,7 +210,7 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
         <dl className={styles.rows}>
           <dt>Receipt total</dt>
           <dd className="mono">
-            {money(a.receiptTotal.amount)} {a.receiptTotal.currency}
+            {money(a.receiptTotal.amount, a.receiptTotal.currency)} {a.receiptTotal.currency}
           </dd>
           <dt>Receipt time</dt>
           <dd className="mono">
@@ -216,7 +218,7 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
           </dd>
           <dt>Gap</dt>
           <dd className="mono">
-            {money(a.receiptTotal.amount - a.value.amount)} {a.value.currency}
+            {money(a.receiptTotal.amount - a.value.amount, a.value.currency)} {a.value.currency}
           </dd>
           <dt>Payment</dt>
           <dd className="mono">

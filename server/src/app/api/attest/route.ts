@@ -6,19 +6,22 @@ import type { AttestResponse } from "@/lib/api";
 import { ATTESTATION_TTL_MS, parseAttestationText, sealMatches } from "@/lib/attestation";
 import {
   AttestationSendError,
+  feePayerKnown,
   MEMO_V2,
   MEMO_V4,
+  noteUnfunded,
   paidBySponsor,
   settlePendingProof,
   sponsorFromSecret,
   sponsorProofCandidates,
+  unfundedRecently,
   verifyWalletSignature,
   writeAttestation,
   type PendingProof,
 } from "@/lib/attestation-tx";
 import type { UiError } from "@/lib/contract";
 import { env, MissingConfigError, publicBaseUrl, requireEnv, solanaNetwork, solanaRpcUrl } from "@/lib/env";
-import { clientKey, proofsPerDay, takeLimit } from "@/lib/limits";
+import { clientKey, proofsPerDay, refundLimit, takeLimit } from "@/lib/limits";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
 
 export const runtime = "nodejs";
@@ -38,6 +41,10 @@ const fail = (error: UiError, status = 400) => NextResponse.json<AttestResponse>
 
 const BAD_REQUEST: UiError = { kind: "unknown", message: "The request was not understood. Go back and try again.", retryable: false };
 const DAILY_CAP: UiError = { kind: "limit", message: "Today's limit of proofs is reached. Try again after 00:00 UTC.", retryable: false };
+const PAUSED: UiError = { kind: "unknown", message: "Proofs are paused right now. Try again later.", retryable: false };
+
+/** The proof has to be confirmed, or handed back as still pending, this long after the request came in. */
+const ANSWER_WITHIN_MS = 50_000;
 
 /** A limit reached inside a write: answered with 429 and the limit's own message. */
 class LimitReached extends Error {
@@ -50,39 +57,53 @@ class LimitReached extends Error {
 type Rpc = ReturnType<typeof createSolanaRpc>;
 type Sponsor = Parameters<typeof sponsorProofCandidates>[1];
 
-/** Reads a few at a time when the fee payers of many candidates have to be checked. */
+/** Who paid is read a few transactions at a time... */
 const PAYER_READS_AT_ONCE = 20;
+/** ...for at most this many copies of the text... */
+const MAX_COPY_READS = 20;
+/** ...and, per request, at most this many of the day's transactions this instance has not read before. */
+const MAX_NEW_PAYER_READS = 100;
+
+const isSampleText = (text: string) => text.includes("\nsample: ");
 
 /**
  * The sponsor's proofs on chain, which every server instance sees: whether this exact text is already written
  * (a retry after a lost answer, or the same request on another instance), and whether the sponsor has paid for
- * the day's proofs (proofsPerDay) already. Only transactions the sponsor paid for count: anyone can mention the
- * sponsor or copy the memo format. Checking who paid takes one read per transaction, so it is done only for a
- * copy of this text, and for the day's candidates when they alone would fill the day. A failed read lets the
- * write go ahead: when Solana cannot be reached, the write finds out itself.
+ * the day's proofs of this kind (proofsPerDay: samples and people's own receipts apart) already. Only transactions
+ * the sponsor paid for count: anyone can mention the sponsor or copy the memo format. Who paid is read only for
+ * copies of this text, and for the day's candidates when they alone would fill the day, with a bound per request:
+ * a flood of copies makes the count fail open, never slow. A failed read lets the write go ahead: when Solana
+ * cannot be reached, the write finds out itself.
  */
-async function sponsorDay(rpc: Rpc, sponsor: Sponsor, text: string): Promise<{ existing: string | null; full: boolean }> {
-  const cap = proofsPerDay();
+async function sponsorDay(
+  rpc: Rpc,
+  sponsor: Sponsor,
+  text: string,
+  sample: boolean,
+): Promise<{ existing: string | null; full: boolean }> {
+  const cap = proofsPerDay(sample);
   const nowSec = Math.floor(Date.now() / 1000);
   const dayStartSec = nowSec - (nowSec % 86_400);
   // A text lives 30 minutes, so its copy may be from just before midnight.
   const sinceSec = Math.min(dayStartSec, nowSec - Math.ceil(ATTESTATION_TTL_MS / 1000) - 300);
   try {
-    const candidates = await sponsorProofCandidates(rpc, sponsor, sinceSec, Math.min(1000, cap + 100));
-    for (const c of candidates) {
-      if (c.text === text && (await paidBySponsor(rpc, c.signature, sponsor))) return { existing: c.signature, full: false };
-    }
-    if (cap > 1000) return { existing: null, full: false };
-    const today = candidates.filter((c) => c.blockTimeSec === null || c.blockTimeSec >= dayStartSec);
+    const candidates = await sponsorProofCandidates(rpc, sponsor, sinceSec);
+    const copies = candidates.filter((c) => c.text === text).slice(0, MAX_COPY_READS);
+    const copyPaid = await Promise.all(copies.map((c) => paidBySponsor(rpc, c.signature, sponsor).catch(() => false)));
+    const copy = copies.find((_, i) => copyPaid[i]);
+    if (copy) return { existing: copy.signature, full: false };
+    const today = candidates.filter(
+      (c) => (c.blockTimeSec === null || c.blockTimeSec >= dayStartSec) && isSampleText(c.text) === sample,
+    );
     if (today.length < cap) return { existing: null, full: false };
     let paid = 0;
-    for (let i = 0; i < today.length; i += PAYER_READS_AT_ONCE) {
-      const batch = today.slice(i, i + PAYER_READS_AT_ONCE);
+    let newReads = MAX_NEW_PAYER_READS;
+    for (let i = 0; i < today.length && paid < cap; i += PAYER_READS_AT_ONCE) {
+      const batch = today.slice(i, i + PAYER_READS_AT_ONCE).filter((c) => feePayerKnown(c.signature) || newReads-- > 0);
       const results = await Promise.all(batch.map((c) => paidBySponsor(rpc, c.signature, sponsor).catch(() => false)));
       paid += results.filter(Boolean).length;
-      if (paid >= cap) return { existing: null, full: true };
     }
-    return { existing: null, full: false };
+    return { existing: null, full: paid >= cap };
   } catch {
     return { existing: null, full: false };
   }
@@ -101,6 +122,7 @@ const writes = new Map<string, Promise<string>>();
 const unconfirmed = new Map<string, PendingProof>();
 
 export async function POST(req: Request) {
+  const startedAt = Date.now();
   if (fromAnotherSite(req)) {
     return fail({ kind: "unknown", message: "Proofs can only be written from the CostSnap app.", retryable: false }, 403);
   }
@@ -157,11 +179,19 @@ export async function POST(req: Request) {
         unconfirmed.delete(key);
         if (landed) return landed;
       }
-      const limit = await takeLimit(parsed.sample ? "sample_attest" : "attest", clientKey(req.headers, body.wallet));
+      // Right after the sponsor could not pay, refuse at once: no count, no reads of Solana.
+      if (unfundedRecently()) throw new AttestationSendError("the sponsor could not pay a moment ago", "unfunded");
+      const kind = parsed.sample ? "sample_attest" : "attest";
+      const client = clientKey(req.headers, body.wallet);
+      const limit = await takeLimit(kind, client);
       if (!limit.ok) throw new LimitReached(limit.error);
       const sponsor = await sponsorFromSecret(sponsorSecret);
-      const day = await sponsorDay(rpc, sponsor.address, body.message);
-      if (day.existing) return day.existing;
+      const day = await sponsorDay(rpc, sponsor.address, body.message, parsed.sample !== null);
+      if (day.existing) {
+        // Already on chain: nothing was spent, so it does not count.
+        refundLimit(kind, client);
+        return day.existing;
+      }
       if (day.full) throw new LimitReached(DAILY_CAP);
       try {
         return await writeAttestation({
@@ -171,6 +201,7 @@ export async function POST(req: Request) {
           signer: body.wallet,
           signature: new Uint8Array(signature),
           memoProgram: env("MEMO_PROGRAM") === "v2" ? MEMO_V2 : MEMO_V4,
+          deadline: startedAt + ANSWER_WITHIN_MS,
         });
       } catch (err) {
         if (err instanceof AttestationSendError && err.kind === "unconfirmed" && err.pending) {
@@ -178,7 +209,9 @@ export async function POST(req: Request) {
           unconfirmed.set(key, err.pending);
         }
         if (err instanceof AttestationSendError && err.kind === "unfunded") {
-          // For the owner, in the server log: the sponsor key needs SOL. Nothing about the request.
+          // Nothing was sent, so it does not count. For the owner, in the server log: the sponsor key needs SOL.
+          noteUnfunded();
+          refundLimit(kind, client);
           console.error("Proofs: the sponsor key has too little SOL to pay fees");
         }
         throw err;
@@ -200,9 +233,7 @@ export async function POST(req: Request) {
     if (err instanceof AttestationSendError && err.kind === "expired") {
       return fail({ kind: "network", message: "Solana did not confirm the proof in time. Try again.", retryable: true }, 504);
     }
-    if (err instanceof AttestationSendError && err.kind === "unfunded") {
-      return fail({ kind: "unknown", message: "Proofs are paused right now. Try again later.", retryable: true }, 503);
-    }
+    if (err instanceof AttestationSendError && err.kind === "unfunded") return fail(PAUSED, 503);
     if (err instanceof AttestationSendError) {
       return fail({ kind: "unknown", message: "Solana refused the proof. Try again in a minute.", retryable: true }, 502);
     }

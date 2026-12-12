@@ -145,11 +145,22 @@ describe("match and attest limits", () => {
     expect((await takeLimit("attest", key(99), T0 + 100)).ok).toBe(true);
   });
 
-  it("allows the sponsor both daily totals together", async () => {
+  it("gives the sponsor a daily number of proofs for samples and one for people's own receipts", async () => {
     vi.stubEnv("ATTEST_DAILY_LIMIT", "40");
     vi.stubEnv("SAMPLE_ATTEST_DAILY_LIMIT", "2");
     const { proofsPerDay } = await limits();
-    expect(proofsPerDay()).toBe(42);
+    expect(proofsPerDay(false)).toBe(40);
+    expect(proofsPerDay(true)).toBe(2);
+  });
+
+  it("gives back a counted request that ended without cost", async () => {
+    const { takeLimit, refundLimit } = await limits();
+    const key = { device: "device-r", ip: "203.0.113.9", wallet: "wallet-r" };
+    await takeMany(takeLimit, "sample_attest", 5, () => key, (i) => T0 + i);
+    expect((await takeLimit("sample_attest", key, T0 + 10)).ok).toBe(false);
+    refundLimit("sample_attest", key, T0 + 11);
+    expect((await takeLimit("sample_attest", key, T0 + 12)).ok).toBe(true);
+    expect((await takeLimit("sample_attest", key, T0 + 13)).ok).toBe(false);
   });
 
   it("allows 20 proofs per device and 20 per wallet a day", async () => {

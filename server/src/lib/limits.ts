@@ -177,11 +177,12 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
 }
 
 /**
- * Proofs the sponsor may pay for in one UTC day, sample or not. Checked against the sponsor's own transactions
- * on chain, which every server instance sees, so it holds even without the database.
+ * Proofs the sponsor may pay for in one UTC day: sample proofs and proofs of people's own receipts each have their
+ * own number, so neither can use up the other's. Checked against the sponsor's own transactions on chain, which
+ * every server instance sees, so it holds even without the database.
  */
-export function proofsPerDay(): number {
-  return numberEnv("ATTEST_DAILY_LIMIT", 300) + numberEnv("SAMPLE_ATTEST_DAILY_LIMIT", 150);
+export function proofsPerDay(sample: boolean): number {
+  return sample ? numberEnv("SAMPLE_ATTEST_DAILY_LIMIT", 150) : numberEnv("ATTEST_DAILY_LIMIT", 300);
 }
 
 /** Dollars per UTC day for reading receipts (AI_BUDGET_DAILY_USD, default 3). */
@@ -294,6 +295,18 @@ class MemoryCounters {
     // Forget idle clients now and then, so the map does not grow without end.
     if (this.hits.size > 20_000) {
       for (const [key, times] of this.hits) if (!times.some((t) => t > now - DAY)) this.hits.delete(key);
+    }
+  }
+
+  /** Takes back the latest count of a request, for every scope it was counted in. */
+  remove(kind: LimitKind | LocalLimitKind, subjects: Subjects, now: number): void {
+    for (const scope of ["device", "network", "wallet", "total"] as const) {
+      const key = this.key(kind, scope, subjects);
+      const times = key === null ? undefined : this.hits.get(key);
+      if (!times) continue;
+      let i = times.length - 1;
+      while (i >= 0 && times[i]! > now) i--;
+      if (i >= 0) times.splice(i, 1);
     }
   }
 
@@ -417,6 +430,14 @@ export async function takeLimit(kind: LimitKind, key: ClientKey, now: number = D
     }
   }
   return result(rules, memory.take(kind, subjects, rules, now));
+}
+
+/**
+ * Gives back one request that takeLimit counted but that ended without spending anything (a proof already on chain,
+ * or one Solana refused before it was sent). In this instance's memory only: a count in the database stays.
+ */
+export function refundLimit(kind: LimitKind, key: ClientKey, now: number = Date.now()): void {
+  memory.remove(kind, subjectsOf(key), now);
 }
 
 /** Counts one request of a local kind in this instance's memory when it is within the limits. */

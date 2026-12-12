@@ -17,9 +17,10 @@ Everything a listing needs that can be prepared without the publisher's accounts
 
 **Long description.** You paid for the team dinner, the hotel or the hardware in USDC or SOL and have to report it in
 the currency on the receipt. CostSnap reads the paper receipt, finds the exact Solana payment from your wallet, prices
-it at the market rate of that minute with CoinGecko data and shows the data step next to the rate. Your wallet signs a
-short statement; CostSnap writes it to Solana and pays the fee, so you get a link anyone can open to check the receipt,
-the payment and the rate. Only the receipt's SHA-256 goes on chain.
+it at the market rate nearest the payment with CoinGecko data and shows the data step next to the rate. Your wallet
+signs a short statement; CostSnap writes it to Solana and pays the fee, so you get a link anyone can open to check the
+receipt, the payment and the rate. The statement is public: your wallet, the totals, the payment, the rate and the
+receipt's SHA-256, never the photo.
 
 **Release APK.** `npm run apk` in `mobile/` signs with the release key when `~/.config/costsnap/keystore.properties`
 exists (it is kept outside the repository). Certificate SHA-256:

@@ -163,8 +163,14 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
   const candidates = sampleCandidates([...bestPerSignature.values()], sample);
   const ceiling = unscoredCeiling > 0 ? unscoredCeiling : undefined;
   const { ranked, suggested } = rankCandidates(candidates, receipt, { unscoredCeiling: ceiling });
-  // The real payment may be among those that could not be checked: then nothing is called a strong match.
-  const incomplete = suggested === null && ceiling !== undefined && rankCandidates(candidates, receipt).suggested !== null;
+  // The real payment may be among those that could not be checked: when they alone could beat the best candidate,
+  // nothing is called a strong match, whatever the other candidates are.
+  const best = ranked[0];
+  const incomplete =
+    ceiling !== undefined &&
+    best !== undefined &&
+    rankCandidates([best], receipt).suggested !== null &&
+    rankCandidates([best], receipt, { unscoredCeiling: ceiling }).suggested === null;
   const shown = incomplete
     ? ranked.map((c) => ({ ...c, score: Math.min(c.score, INCOMPLETE_MAX_SCORE), reasons: [...c.reasons, INCOMPLETE_REASON] }))
     : ranked;
@@ -271,14 +277,15 @@ const sampleCache = new MemoryCache(Date.now, 200);
 
 /**
  * Production dependencies: CoinGecko with the server-wide cache (the sample's own cache for the sample), Helius
- * for native SOL. Every CoinGecko call is counted against the instance's daily budget.
+ * for native SOL. CoinGecko calls of searches of people's own receipts count against the instance's daily budget;
+ * the sample's, which its cache answers after the first time, do not.
  */
 export function defaultMatchDeps(opts: { sample?: boolean } = {}): MatchDeps {
   const cache = opts.sample === true ? sampleCache : sharedCache;
   const coingecko = new CoinGeckoClient({
     apiKey: requireEnv("COINGECKO_API_KEY"),
     cache,
-    onRequest: () => countCoinGeckoCall(),
+    onRequest: opts.sample === true ? undefined : () => countCoinGeckoCall(),
   });
   return {
     coingecko,

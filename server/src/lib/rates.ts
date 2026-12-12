@@ -18,6 +18,7 @@
 import type { CoinGeckoClient, PricePoint } from "./coingecko";
 import type { FiatCode, Granularity, RateQuote } from "./contract";
 import { DAY, HOUR, MINUTE } from "./http";
+import { roundFiat } from "./attestation";
 import { localDayBoundsMs } from "./time";
 import { tokenRef, type SupportedToken } from "./tokens";
 
@@ -83,9 +84,9 @@ export async function rateAt(token: SupportedToken, atMs: number, currency: Fiat
         fiat: fx ? candle.close * fx.usdToFiat : candle.close,
         currency: code,
         at: iso(candle.timeSec * 1000),
-        // The payment's own minute or the next one is 1-minute data; a quiet stretch that leaves the nearest
-        // traded minute farther away is labelled by that distance, as chart points are.
-        granularity: granularityOf(Math.max(MINUTE, Math.abs(candle.timeSec * 1000 + 30_000 - atMs))),
+        // The payment's own minute or a neighbouring one is 1-minute data; a quiet stretch that leaves the nearest
+        // traded minute two or more minutes away is 5-minute data at best.
+        granularity: Math.abs(candle.timeSec - Math.floor(atMs / MINUTE) * 60) >= 120 ? "5m" : "1m",
         source: POOL_SOURCE,
         fx: fx ? { usdToFiat: fx.usdToFiat, at: iso(fx.t), source: FX_SOURCE } : null,
       };
@@ -135,8 +136,8 @@ export async function ifBookedAt(
       .catch(() => null),
   ]);
   return {
-    dayAverage: dayAverage === null ? null : round2(amount * dayAverage),
-    today: today === null ? null : round2(amount * today),
+    dayAverage: dayAverage === null ? null : roundFiat(amount * dayAverage, receipt.currency),
+    today: today === null ? null : roundFiat(amount * today, receipt.currency),
   };
 }
 
@@ -280,4 +281,3 @@ function noData(): RateUnavailableError {
 
 const sec = (ms: number) => Math.floor(ms / 1000);
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
-const round2 = (n: number) => Math.round(n * 100) / 100;

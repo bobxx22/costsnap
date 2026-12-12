@@ -7,15 +7,22 @@ const takeLimit = vi.fn();
 const writeAttestation = vi.fn();
 const sponsorProofCandidates = vi.fn();
 const paidBySponsor = vi.fn();
+const feePayerKnown = vi.fn();
 const settlePendingProof = vi.fn();
+const unfundedRecently = vi.fn();
+const noteUnfunded = vi.fn();
+const refundLimit = vi.fn();
 
-vi.mock("@/lib/limits", async (importOriginal) => ({ ...(await importOriginal<object>()), takeLimit }));
+vi.mock("@/lib/limits", async (importOriginal) => ({ ...(await importOriginal<object>()), takeLimit, refundLimit }));
 vi.mock("@/lib/attestation-tx", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   writeAttestation,
   sponsorProofCandidates,
   paidBySponsor,
+  feePayerKnown,
   settlePendingProof,
+  unfundedRecently,
+  noteUnfunded,
 }));
 
 const { POST } = await import("./route");
@@ -23,6 +30,7 @@ const { AttestationSendError } = await import("@/lib/attestation-tx");
 
 /** Proof-like transactions of today that mention the sponsor, as sponsorProofCandidates returns them. */
 function candidates(count: number, text = "CostSnap proof v1\nsomeone else's text") {
+  // A sample proof's text has a "sample:" line; the default text is a proof of someone's own receipt.
   const nowSec = Math.floor(Date.now() / 1000);
   return Array.from({ length: count }, (_, i) => ({ signature: `Candidate${i}`, blockTimeSec: nowSec - i, text }));
 }
@@ -94,6 +102,8 @@ beforeEach(() => {
   takeLimit.mockResolvedValue({ ok: true });
   sponsorProofCandidates.mockResolvedValue([]);
   paidBySponsor.mockResolvedValue(true);
+  feePayerKnown.mockReturnValue(false);
+  unfundedRecently.mockReturnValue(false);
   writeAttestation.mockImplementation(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     written++;
@@ -133,29 +143,49 @@ describe("POST /api/attest", () => {
   });
 
   it("stops once the sponsor has paid for the day's proofs on chain", async () => {
-    sponsorProofCandidates.mockResolvedValue(candidates(450));
+    sponsorProofCandidates.mockResolvedValue(candidates(300));
+    feePayerKnown.mockReturnValue(true);
     const res = await post(await signedBody());
     expect(res.status).toBe(429);
     expect((await res.json()).error.message).toMatch(/Today's limit of proofs/);
     expect(writeAttestation).not.toHaveBeenCalled();
-    // Read back to the start of the UTC day at least, with room above both totals together (450).
-    const [, , sinceSec, atMost] = sponsorProofCandidates.mock.calls[0]!;
+    // Read back to the start of the UTC day at least.
+    const [, , sinceSec] = sponsorProofCandidates.mock.calls[0]!;
     const nowSec = Math.floor(Date.now() / 1000);
     expect(sinceSec).toBeLessThanOrEqual(nowSec - (nowSec % 86_400));
-    expect(atMost).toBeGreaterThan(450);
+  });
+
+  it("counts sample proofs and proofs of people's own receipts apart", async () => {
+    const sampleText = "CostSnap proof v1\nsample: demo receipt; public payment by X, not by the signer";
+    // A day full of sample proofs does not stop a proof of someone's own receipt...
+    sponsorProofCandidates.mockResolvedValue(candidates(150, sampleText));
+    feePayerKnown.mockReturnValue(true);
+    expect((await post(await signedBody())).status).toBe(200);
+    // ...but it does stop another sample proof.
+    const res = await post(await signedBody({ sample: true }));
+    expect(res.status).toBe(429);
+    expect((await res.json()).error.message).toMatch(/Today's limit of proofs/);
   });
 
   it("does not count transactions in the proof format that the sponsor did not pay for", async () => {
-    sponsorProofCandidates.mockResolvedValue(candidates(450));
+    sponsorProofCandidates.mockResolvedValue(candidates(300));
     paidBySponsor.mockResolvedValue(false);
+    feePayerKnown.mockReturnValue(true);
     expect((await post(await signedBody())).status).toBe(200);
     expect(writeAttestation).toHaveBeenCalledTimes(1);
   });
 
   it("checks who paid only when the candidates could fill the day", async () => {
-    sponsorProofCandidates.mockResolvedValue(candidates(449));
+    sponsorProofCandidates.mockResolvedValue(candidates(299));
     expect((await post(await signedBody())).status).toBe(200);
     expect(paidBySponsor).not.toHaveBeenCalled();
+  });
+
+  it("reads at most 100 new payers per request, so a flood of copies fails open instead of slowing it", async () => {
+    sponsorProofCandidates.mockResolvedValue(candidates(1000));
+    expect((await post(await signedBody())).status).toBe(200);
+    expect(paidBySponsor).toHaveBeenCalledTimes(100);
+    expect(writeAttestation).toHaveBeenCalledTimes(1);
   });
 
   it("returns the proof already on chain for the same text instead of writing it again", async () => {
@@ -166,6 +196,8 @@ describe("POST /api/attest", () => {
     expect((await res.json()).signature).toBe("AlreadyWritten1111");
     expect(writeAttestation).not.toHaveBeenCalled();
     expect(paidBySponsor).toHaveBeenCalledWith(expect.anything(), "AlreadyWritten1111", expect.any(String));
+    // Nothing was spent, so the request does not count.
+    expect(refundLimit).toHaveBeenCalledWith("attest", expect.objectContaining({ wallet: body.wallet }));
   });
 
   it("writes again when the only copy of the text on chain was paid by someone else", async () => {
@@ -215,14 +247,35 @@ describe("POST /api/attest", () => {
     expect(writeAttestation).toHaveBeenCalledTimes(2);
   });
 
-  it("pauses proofs, and says so in the log, when the sponsor cannot pay the fee", async () => {
+  it("pauses proofs, gives the count back and says so in the log, when the sponsor cannot pay the fee", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     writeAttestation.mockRejectedValueOnce(new AttestationSendError('refused in simulation: "AccountNotFound"', "unfunded"));
+    const body = await signedBody({ sample: true });
+    const res = await post(body);
+    expect(res.status).toBe(503);
+    // Not offered as a retry: each retry would ask the wallet again for nothing.
+    expect((await res.json()).error).toMatchObject({ message: expect.stringMatching(/paused/), retryable: false });
+    expect(logged).toHaveBeenCalledWith(expect.stringMatching(/sponsor key has too little SOL/));
+    expect(noteUnfunded).toHaveBeenCalled();
+    expect(refundLimit).toHaveBeenCalledWith("sample_attest", expect.objectContaining({ wallet: body.wallet }));
+    logged.mockRestore();
+  });
+
+  it("right after that, refuses at once without counting or reading Solana", async () => {
+    unfundedRecently.mockReturnValue(true);
     const res = await post(await signedBody());
     expect(res.status).toBe(503);
-    expect((await res.json()).error.message).toMatch(/paused/);
-    expect(logged).toHaveBeenCalledWith(expect.stringMatching(/sponsor key has too little SOL/));
-    logged.mockRestore();
+    expect(takeLimit).not.toHaveBeenCalled();
+    expect(sponsorProofCandidates).not.toHaveBeenCalled();
+    expect(writeAttestation).not.toHaveBeenCalled();
+  });
+
+  it("gives the write a deadline 50 seconds after the request came in", async () => {
+    const before = Date.now();
+    expect((await post(await signedBody())).status).toBe(200);
+    const { deadline } = writeAttestation.mock.calls[0]![0] as { deadline: number };
+    expect(deadline).toBeGreaterThanOrEqual(before + 50_000);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 50_000);
   });
 
   it("answers 429 when a limit is reached and lets the same text through later", async () => {

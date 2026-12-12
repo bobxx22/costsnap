@@ -11,9 +11,10 @@ export default function Privacy() {
 
       <h2>What stays on your phone</h2>
       <p>
-        The photo or PDF of the receipt in hand (an earlier receipt&apos;s file is deleted when you start the next one), a
-        list of the proofs you signed, and a random install id. None of it is included in Android backups. Deleting the
-        app deletes them.
+        The photo or PDF of the receipt in hand (an earlier receipt&apos;s file, and the copies the camera, the file
+        picker and photo resizing leave in the app&apos;s cache, are deleted when you start the next one), a list of the
+        proofs you signed, and a random install id. They are left out of Android cloud backups and of transfers to a new
+        phone. Deleting the app deletes them.
       </p>
 
       <h2>What reaches our server, and for how long</h2>

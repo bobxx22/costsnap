@@ -4,6 +4,7 @@ import type { Payment, UiError } from '../design/contract'
 import { paymentExplorerUrl } from '../flow/proof-text'
 import {
   DEVICE_HEADER,
+  type MatchOption,
   type AttestRequest,
   type AttestResponse,
   type MatchRequest,
@@ -68,10 +69,36 @@ function ownLinks<T extends Payment>(payment: T): T {
   return { ...payment, explorerUrl: paymentExplorerUrl(payment.signature) ?? '' }
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
+const isPayment = (v: unknown) => isObject(v) && typeof v.signature === 'string' && isObject(v.token)
+
+/** Whether an option has what the screens and the signing step read from it. */
+function isOption(o: unknown): o is MatchOption {
+  return (
+    isObject(o) &&
+    isObject(o.candidate) &&
+    isPayment(o.candidate.payment) &&
+    typeof o.candidate.score === 'number' &&
+    Array.isArray(o.candidate.reasons) &&
+    isObject(o.valuation) &&
+    isPayment(o.valuation.payment) &&
+    isObject(o.valuation.receipt) &&
+    isObject(o.valuation.rate) &&
+    typeof o.valuation.valueInReceiptCurrency === 'number' &&
+    isObject(o.attestation) &&
+    typeof o.attestation.message === 'string' &&
+    typeof o.attestation.token === 'string'
+  )
+}
+
 /** A search answer the screens can use: options as a list, each with its own explorer links; otherwise an error. */
-function checkedMatch(res: MatchResponse): MatchResponse {
+export function checkedMatch(res: MatchResponse): MatchResponse {
   if (!res.ok) return res
-  if (!Array.isArray(res.options) || !(res.suggested === null || typeof res.suggested === 'string')) {
+  if (
+    !Array.isArray(res.options) ||
+    !res.options.every(isOption) ||
+    !(res.suggested === null || typeof res.suggested === 'string')
+  ) {
     return { ok: false, error: NETWORK_ERROR }
   }
   return {

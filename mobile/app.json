@@ -37,6 +37,7 @@
       "expo-router",
       "expo-web-browser",
       "./plugins/with-release-signing",
+      "./plugins/with-no-data-transfer",
       "expo-localization",
       "expo-asset",
       [

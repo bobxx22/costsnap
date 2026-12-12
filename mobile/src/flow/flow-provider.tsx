@@ -10,8 +10,8 @@ import {
   useReducer,
   useRef,
 } from 'react'
-import { api, TOO_LARGE_ERROR } from '../api/client'
-import type { MatchOption } from '../api/types'
+import { api, NETWORK_ERROR, TOO_LARGE_ERROR } from '../api/client'
+import type { MatchOption, MatchResponse } from '../api/types'
 import type { Proof, ReceiptFields } from '../design/contract'
 import { blankFields, FileTooLargeError, keepReceipt, phoneTimeZone, sha256Hex, uploadPayload } from '../receipt/files'
 import { SAMPLE_FIELDS } from '../sample'
@@ -134,7 +134,10 @@ export function FlowProvider({ children }: PropsWithChildren) {
     const fresh = current.at !== null && Date.now() - current.at < 25 * 60_000
     if (!force && current.key === key && (current.state === 'loading' || fresh)) return
     dispatch({ type: 'match-start', key, receiptHash })
-    const res = await api.match({ wallet, receipt: fields, receiptHash, sample })
+    // Whatever goes wrong ends the search with an error, never a screen left loading.
+    const res = await api
+      .match({ wallet, receipt: fields, receiptHash, sample })
+      .catch((): MatchResponse => ({ ok: false, error: NETWORK_ERROR }))
     if (res.ok) dispatch({ type: 'match-done', key, options: res.options, suggested: res.suggested, at: Date.now() })
     else dispatch({ type: 'match-failed', key, error: res.error })
   }, [])

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isSampleReceipt, parseAmountInput } from './design/utils/format'
+import { fiatDecimals, formatFiat, isSampleReceipt, parseAmountInput } from './design/utils/format'
 
 const receipt = (merchant: string | null) => ({
   date: '2026-12-10',
@@ -34,6 +34,15 @@ describe('parseAmountInput', () => {
     expect(parseAmountInput('12.345', 'KWD')).toBe(12.345)
     expect(parseAmountInput('12,345', 'bhd')).toBe(12.345)
     expect(parseAmountInput('12.345', 'UAH')).toBe(12345)
+    // Iraqi dinar totals are printed in thousands, without decimals.
+    expect(parseAmountInput('25,000', 'IQD')).toBe(25000)
+  })
+
+  it('shows money with the decimals of its currency, as the proof text has them', () => {
+    expect(fiatDecimals('KWD')).toBe(3)
+    expect(fiatDecimals('iqd')).toBe(2)
+    expect(formatFiat(12.345, 'KWD')).toBe('12.345 KWD')
+    expect(formatFiat(2215, 'uah')).toBe('2,215.00 UAH')
   })
 
   it('gives NaN for what is not a number', () => {

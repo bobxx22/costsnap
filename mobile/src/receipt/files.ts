@@ -31,10 +31,24 @@ function extensionOf(mime: string): string {
   return 'jpg'
 }
 
+/** Folders of the app's cache where the camera, the document picker and photo resizing leave copies. */
+const CACHE_FOLDERS = ['Camera', 'DocumentPicker', 'ImageManipulator']
+
+function remove(entry: File | Directory, what: string) {
+  try {
+    entry.delete()
+  } catch (err) {
+    console.warn(what, err)
+  }
+}
+
+const pathOf = (uri: string) => decodeURI(uri.replace(/^file:\/*/, '/'))
+
 /**
  * Copies the photo or file into the app's documents (named by its hash) and hashes it. Only the receipt in hand is
- * kept: the files of earlier receipts are deleted, since nothing in the app opens them again (the proof keeps only
- * the hash, and a photo is offered to the gallery right after its proof).
+ * kept: once its copy is made, the files of earlier receipts are deleted, since nothing in the app opens them again
+ * (the proof keeps only the hash, and a photo is offered to the gallery right after its proof), and so are the
+ * copies the camera, the picker and photo resizing left in the cache.
  */
 export async function keepReceipt(sourceUri: string, mime: string): Promise<ReceiptFile> {
   const source = new File(sourceUri)
@@ -43,17 +57,15 @@ export async function keepReceipt(sourceUri: string, mime: string): Promise<Rece
   const dir = new Directory(Paths.document, 'receipts')
   if (!dir.exists) dir.create({ intermediates: true })
   const name = `${hash}.${extensionOf(mime)}`
-  for (const entry of dir.list()) {
-    if (entry instanceof File && entry.name !== name) {
-      try {
-        entry.delete()
-      } catch (err) {
-        console.warn('old receipt', err)
-      }
-    }
-  }
   const kept = new File(dir, name)
   if (!kept.exists) await source.copy(kept)
+
+  for (const entry of dir.list()) if (entry instanceof File && entry.name !== name) remove(entry, 'old receipt')
+  if (pathOf(source.uri).startsWith(pathOf(Paths.cache.uri))) remove(source, 'cached receipt')
+  for (const folder of CACHE_FOLDERS) {
+    const cached = new Directory(Paths.cache, folder)
+    if (cached.exists) for (const entry of cached.list()) remove(entry, 'cached copy')
+  }
   return { uri: kept.uri, mime, hash }
 }
 
@@ -74,6 +86,8 @@ export async function uploadPayload(file: ReceiptFile): Promise<{ mime: string; 
           .renderAsync()
       : rendered
   const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.75, base64: true })
+  // The downscaled copy exists only for this upload.
+  remove(new File(saved.uri), 'upload copy')
   if (!saved.base64) throw new Error('The photo could not be prepared')
   return { mime: 'image/jpeg', data: saved.base64 }
 }

@@ -6,7 +6,7 @@
 import React from "react";
 import { StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import { theme } from "../theme";
-import { formatFiatNumber } from "../utils/format";
+import { fiatDecimals, formatFiatNumber } from "../utils/format";
 
 export interface HeroAmountProps {
   amount: number;
@@ -16,7 +16,7 @@ export interface HeroAmountProps {
 
 /** Arm's-length hero figure for Result and Proof screens. Scales cleanly for 7-digit values. */
 export function HeroAmount({ amount, currency, style }: HeroAmountProps) {
-  const numStr = formatFiatNumber(amount, 2);
+  const numStr = formatFiatNumber(amount, fiatDecimals(currency));
   const code = currency.trim().toUpperCase() || "USD";
 
   return (

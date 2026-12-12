@@ -18,8 +18,16 @@ export function formatFiatNumber(value: number, fractionDigits = 2): string {
   }
 }
 
+/** ISO 4217 currencies printed with three decimals (the server's proof text uses the same). */
+const THREE_DECIMALS = new Set(["BHD", "JOD", "KWD", "LYD", "OMR", "TND"]);
+
+/** Decimals a currency's amounts are shown with: three where receipts print three, otherwise two. */
+export function fiatDecimals(currency: string): number {
+  return THREE_DECIMALS.has(currency.trim().toUpperCase()) ? 3 : 2;
+}
+
 /** Format a fiat amount with its currency code strictly adjacent. */
-export function formatFiat(value: number, currency: string, fractionDigits = 2): string {
+export function formatFiat(value: number, currency: string, fractionDigits = fiatDecimals(currency)): string {
   const code = currency.trim().toUpperCase() || "USD";
   return `${formatFiatNumber(value, fractionDigits)} ${code}`;
 }
@@ -167,9 +175,6 @@ export function isSampleReceipt(receipt: ReceiptFields): boolean {
   if (!receipt.merchant) return false;
   return /\bSAMPLE\b/.test(receipt.merchant);
 }
-
-/** ISO 4217 currencies printed with three decimals. */
-const THREE_DECIMALS = new Set(["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]);
 
 /**
  * A typed total as a number: "1,234.50", "1.234,50", "1 234,50" and "1,234" all read as one thousand two hundred

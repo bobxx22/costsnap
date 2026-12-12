@@ -47,16 +47,16 @@ if (!process.env.EXPO_PUBLIC_API_URL && !flag('allow-placeholder')) {
 }
 
 const archs = option('archs', 'arm64-v8a,armeabi-v7a,x86_64')
-const output = path.join(root, 'dist', option('out', 'costsnap.apk'))
+const testBuild =
+  process.env.COSTSNAP_ALLOW_CLEARTEXT === '1' || !(process.env.EXPO_PUBLIC_API_URL ?? '').startsWith('https://')
+// A test build never takes the release APK's place, on disk either.
+const output = path.join(root, 'dist', option('out', testBuild ? 'costsnap-test.apk' : 'costsnap.apk'))
 
 function run(command, commandArgs, options = {}) {
   console.log(`\n> ${command} ${commandArgs.join(' ')}`)
   const result = spawnSync(command, commandArgs, { cwd: root, shell: true, stdio: 'inherit', ...options })
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
-
-const testBuild =
-  process.env.COSTSNAP_ALLOW_CLEARTEXT === '1' || !(process.env.EXPO_PUBLIC_API_URL ?? '').startsWith('https://')
 
 function keystoreEnv() {
   if (testBuild) {
@@ -90,6 +90,14 @@ function keystoreEnv() {
   }
 }
 
+/** The environment without release signing variables for a test build (keystoreEnv adds them back otherwise). */
+function withoutReleaseKey(env) {
+  if (!testBuild) return env
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !name.startsWith('ORG_GRADLE_PROJECT_COSTSNAP_UPLOAD_')),
+  )
+}
+
 if (flag('clean') || !fs.existsSync(android)) {
   run('npx', ['expo', 'prebuild', '-p', 'android', '--clean', '--no-install'])
 } else if (!flag('no-prebuild')) {
@@ -110,8 +118,10 @@ run(
     '-Pexpo.useLegacyPackaging=true',
     '-Dorg.gradle.jvmargs=-Xmx6g',
     '--console=plain',
+    // The signing plugin signs with the debug keystore when this is set, whatever ~/.gradle holds.
+    ...(testBuild ? ['-PCOSTSNAP_TEST_BUILD=true'] : []),
   ],
-  { cwd: android, env: { ...process.env, ...keystoreEnv() } },
+  { cwd: android, env: { ...withoutReleaseKey(process.env), ...keystoreEnv() } },
 )
 
 const built = path.join(android, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk')

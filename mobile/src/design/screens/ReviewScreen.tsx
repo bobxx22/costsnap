@@ -4,7 +4,7 @@
  * entry without a photo (imageUri === null).
  */
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -62,11 +62,14 @@ export function ReviewScreen({
   const [amountDraft, setAmountDraft] = useState(
     Number.isFinite(fields.amount) && fields.amount > 0 ? String(fields.amount) : ""
   );
+  // Whether the total in the field was typed here (and so is read with the currency's separators), or came in.
+  const amountTyped = useRef(false);
 
   // Sync draft when fields object changes externally (e.g. switching gallery presets)
   useEffect(() => {
     const parsedDraft = parseAmountInput(amountDraft, fields.currency);
     if (Number.isFinite(fields.amount) && parsedDraft !== fields.amount && !(Number.isNaN(parsedDraft) && fields.amount === 0)) {
+      amountTyped.current = false;
       setAmountDraft(fields.amount > 0 ? String(fields.amount) : "");
     }
   }, [fields.amount]);
@@ -90,14 +93,26 @@ export function ReviewScreen({
 
   const handleAmountChange = (raw: string) => {
     const cleaned = raw.replace(/[^0-9.,\s]/g, "");
+    amountTyped.current = true;
     setAmountDraft(cleaned);
     const parsed = parseAmountInput(cleaned, fields.currency);
     patchField("amount", Number.isFinite(parsed) ? parsed : 0, "amount");
   };
 
+  /** A new currency; a total typed here is read again with it (three decimals, or a thousands group). */
+  const patchCurrency = (code: string) => {
+    const reparsed = amountTyped.current ? parseAmountInput(amountDraft, code) : NaN;
+    onChange({
+      ...fields,
+      currency: code,
+      amount: Number.isFinite(reparsed) ? reparsed : fields.amount,
+      unsure: fields.unsure.filter((item) => item !== "currency"),
+    });
+  };
+
   const handleCurrencySelect = (code: string) => {
     void Haptics.selectionAsync().catch(() => {});
-    patchField("currency", code, "currency");
+    patchCurrency(code);
   };
 
   const hasValidAmount = Number.isFinite(fields.amount) && fields.amount > 0;
@@ -171,7 +186,7 @@ export function ReviewScreen({
             <View style={styles.unsureBanner} accessibilityRole="alert">
               <AlertIcon size={18} color={theme.colors.warning} />
               <Text style={styles.unsureBannerText}>
-                Highlighted fields were hard to read on the receipt. Check them before continuing.
+                Check the highlighted fields before continuing: they were hard to read, or filled in for you.
               </Text>
             </View>
           ) : null}
@@ -197,9 +212,7 @@ export function ReviewScreen({
                 />
                 <TextInput
                   value={fields.currency}
-                  onChangeText={(txt) =>
-                    patchField("currency", txt.toUpperCase().replace(/[^A-Z]/g, ""), "currency")
-                  }
+                  onChangeText={(txt) => patchCurrency(txt.toUpperCase().replace(/[^A-Z]/g, ""))}
                   placeholder="UAH"
                   placeholderTextColor={theme.colors.textMuted}
                   autoCapitalize="characters"

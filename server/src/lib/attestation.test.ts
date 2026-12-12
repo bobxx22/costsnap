@@ -133,3 +133,15 @@ describe("wallet signature", () => {
     expect(tx.messageBytes.length + 1 + 64).toBeLessThanOrEqual(1232);
   });
 });
+
+describe("sponsor addresses", () => {
+  it("derives the sponsor from its secret and keeps earlier ones", async () => {
+    const { sponsorAddresses } = await import("./attestation-tx");
+    const { getAddressDecoder } = await import("@solana/kit");
+    const secret = Array.from({ length: 64 }, (_, i) => i);
+    const expected = getAddressDecoder().decode(Uint8Array.from(secret.slice(32)));
+    expect(sponsorAddresses(JSON.stringify(secret), undefined)).toEqual([expected]);
+    expect(sponsorAddresses(undefined, " A1, B2 ,")).toEqual(["A1", "B2"]);
+    expect(sponsorAddresses("not a key", "A1")).toEqual(["A1"]);
+  });
+});

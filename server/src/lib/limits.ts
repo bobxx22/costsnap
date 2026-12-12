@@ -65,6 +65,12 @@ function limitRules(kind: LimitKind): LimitRule[] {
           window: HOUR,
           error: limitError("Too many payment searches from this phone in the last hour. Try again later."),
         },
+        {
+          scope: "network",
+          max: 300,
+          window: HOUR,
+          error: limitError("Too many payment searches from your network in the last hour. Try again later."),
+        },
       ];
     case "attest":
       return [
@@ -85,6 +91,12 @@ function limitRules(kind: LimitKind): LimitRule[] {
           max: 20,
           window: DAY,
           error: limitError("This wallet has written 20 proofs in the last 24 hours. Try again later."),
+        },
+        {
+          scope: "network",
+          max: 40,
+          window: DAY,
+          error: limitError("Too many proofs from your network in the last 24 hours. Try again later."),
         },
       ];
   }

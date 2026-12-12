@@ -1,8 +1,8 @@
 import { createSolanaRpc } from "@solana/kit";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { readAttestation, type ReadAttestation } from "@/lib/attestation-tx";
-import { historyRpcUrl, solanaNetwork, solanaRpcUrl } from "@/lib/env";
+import { readAttestation, sponsorAddresses, type ReadAttestation } from "@/lib/attestation-tx";
+import { env, historyRpcUrl, solanaNetwork, solanaRpcUrl } from "@/lib/env";
 import { checkPayment, type PaymentCheck } from "@/lib/payment-check";
 import { HashCheck } from "./hash-check";
 import styles from "./proof.module.css";
@@ -91,6 +91,8 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
     payment = null;
   }
 
+  const sponsors = sponsorAddresses(env("SOLANA_SPONSOR_SECRET"), env("SPONSOR_ADDRESSES"));
+  const writtenByCostSnap = proof.feePayer !== null && sponsors.includes(proof.feePayer);
   const sigOk = proof.signatureValid && proof.consistent && !proof.failed;
   const timeOk = payment?.blockTime ? Math.abs(Date.parse(payment.blockTime) - Date.parse(a.paid.time)) <= 1000 : false;
   const amountOk = payment?.amountOut !== null && payment?.amountOut !== undefined ? Math.abs(payment.amountOut - a.paid.amount) <= Math.max(1e-6, a.paid.amount * 1e-6) : false;
@@ -103,6 +105,13 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
         <span className={styles.brand}>CostSnap proof</span>
         <span className={styles.network}>{solanaNetwork() === "devnet" ? "Solana devnet" : "Solana mainnet"}</span>
       </header>
+
+      {!writtenByCostSnap ? (
+        <p className={styles.foreign} role="alert">
+          CostSnap did not write this transaction. Its text follows CostSnap&apos;s format, but its rate and value were not
+          prepared by CostSnap: do not rely on them.
+        </p>
+      ) : null}
 
       {a.sample ? (
         <p className={styles.sample}>
@@ -173,6 +182,9 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
       <section className={styles.checks} aria-label="Checks">
         <h2 className={styles.h2}>Checked just now</h2>
         <ul>
+          <Check ok={writtenByCostSnap}>
+            Written by CostSnap{proof.feePayer ? ` (fee paid by ${short(proof.feePayer, 4, 4)})` : ""}, which prepared this text and its rate.
+          </Check>
           <Check ok={sigOk}>
             The wallet {short(a.signer, 4, 4)} signed exactly this text; Solana checked the signature before recording it.
           </Check>

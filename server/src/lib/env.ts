@@ -14,7 +14,8 @@ export type EnvName =
   | "PUBLIC_BASE_URL"
   | "AI_BUDGET_DAILY_USD"
   | "ATTEST_DAILY_LIMIT"
-  | "MEMO_PROGRAM";
+  | "MEMO_PROGRAM"
+  | "SPONSOR_ADDRESSES";
 
 export function env(name: EnvName): string | undefined {
   const value = process.env[name]?.trim();

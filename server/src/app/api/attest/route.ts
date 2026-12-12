@@ -21,8 +21,12 @@ const Body = z.object({
 
 const fail = (error: UiError, status = 400) => NextResponse.json<AttestResponse>({ ok: false, error }, { status });
 
-/** Texts already written by this instance, so a double tap does not pay for two proofs. */
-const written = new Map<string, string>();
+/**
+ * Proofs being written or already written by this instance, by the hash of their text: a double tap or a retry
+ * shares one transaction instead of paying for two. (Across instances, the 30-minute life of a text and the
+ * per-wallet limit bound how often the same signed text can be written.)
+ */
+const writes = new Map<string, Promise<string>>();
 
 export async function POST(req: Request) {
   let body: z.infer<typeof Body>;
@@ -31,9 +35,6 @@ export async function POST(req: Request) {
   } catch {
     return fail({ kind: "unknown", message: "The request was not understood. Go back and try again.", retryable: false });
   }
-
-  const limit = await takeLimit("attest", clientKey(req.headers, body.wallet));
-  if (!limit.ok) return fail(limit.error, 429);
 
   let sponsorSecret: string;
   try {
@@ -45,6 +46,8 @@ export async function POST(req: Request) {
     throw err;
   }
 
+  // Everything that does not cost anything is checked before a request counts against the limits, so junk
+  // requests cannot use up the daily total, a device or a wallet.
   if (!sealMatches(body.message, body.token, sponsorSecret)) {
     return fail({ kind: "unknown", message: "This proof was not prepared here. Go back and match the payment again.", retryable: false });
   }
@@ -56,7 +59,6 @@ export async function POST(req: Request) {
   if (!(age >= -120_000 && age <= ATTESTATION_TTL_MS)) {
     return fail({ kind: "unknown", message: "This proof was prepared too long ago. Go back and match the payment again.", retryable: false });
   }
-
   const signature = Buffer.from(body.signature, "base64");
   const message = new TextEncoder().encode(body.message);
   if (signature.length !== 64 || !(await verifyWalletSignature(body.wallet, message, new Uint8Array(signature)))) {
@@ -64,23 +66,30 @@ export async function POST(req: Request) {
   }
 
   const key = createHash("sha256").update(body.message).digest("hex");
-  const already = written.get(key);
-  if (already) return ok(already);
+  let write = writes.get(key);
+  if (!write) {
+    const limit = await takeLimit("attest", clientKey(req.headers, body.wallet));
+    if (!limit.ok) return fail(limit.error, 429);
+    write = (async () => {
+      const rpc = createSolanaRpc(solanaRpcUrl());
+      const sponsor = await sponsorFromSecret(sponsorSecret);
+      return writeAttestation({
+        rpc,
+        sponsor,
+        text: body.message,
+        signer: body.wallet,
+        signature: new Uint8Array(signature),
+        memoProgram: env("MEMO_PROGRAM") === "v2" ? MEMO_V2 : MEMO_V4,
+      });
+    })();
+    writes.set(key, write);
+    // A failed write may be retried; a confirmed one is remembered.
+    write.catch(() => writes.delete(key));
+    if (writes.size > 5000) writes.delete(writes.keys().next().value!);
+  }
 
   try {
-    const rpc = createSolanaRpc(solanaRpcUrl());
-    const sponsor = await sponsorFromSecret(sponsorSecret);
-    const tx = await writeAttestation({
-      rpc,
-      sponsor,
-      text: body.message,
-      signer: body.wallet,
-      signature: new Uint8Array(signature),
-      memoProgram: env("MEMO_PROGRAM") === "v2" ? MEMO_V2 : MEMO_V4,
-    });
-    written.set(key, tx);
-    if (written.size > 5000) written.delete(written.keys().next().value!);
-    return ok(tx);
+    return ok(await write);
   } catch (err) {
     if (err instanceof AttestationSendError && err.kind === "expired") {
       return fail({ kind: "network", message: "Solana did not confirm the proof in time. Try again.", retryable: true }, 504);

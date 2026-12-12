@@ -180,6 +180,7 @@ describe("shared counters in Supabase", () => {
       { scope: "total", max: 300, utc_day: true },
       { scope: "device", max: 20, window_s: 86_400 },
       { scope: "wallet", max: 20, window_s: 86_400 },
+      { scope: "network", max: 40, window_s: 86_400 },
     ]);
   });
 

@@ -56,6 +56,27 @@ export async function sponsorFromSecret(secret: string): Promise<KeyPairSigner> 
   return createKeyPairSignerFromBytes(bytes);
 }
 
+/**
+ * Fee payers of real CostSnap proofs: the current sponsor (the public half of SOLANA_SPONSOR_SECRET) plus any
+ * earlier ones listed in SPONSOR_ADDRESSES. A transaction in CostSnap's format paid by anyone else was not written
+ * by CostSnap, so its rate and value are not CostSnap's.
+ */
+export function sponsorAddresses(secret: string | undefined, extra: string | undefined): string[] {
+  const list = (extra ?? "").split(",").map((a) => a.trim()).filter(Boolean);
+  if (secret) {
+    try {
+      const trimmed = secret.trim();
+      const bytes = trimmed.startsWith("[")
+        ? Uint8Array.from(JSON.parse(trimmed) as number[])
+        : new Uint8Array(getBase58Encoder().encode(trimmed));
+      if (bytes.length === 64) list.push(getAddressDecoder().decode(bytes.slice(32)));
+    } catch {
+      // An unreadable secret names no sponsor.
+    }
+  }
+  return [...new Set(list)];
+}
+
 /** Whether `signature` is the wallet's ed25519 signature of `message`. */
 export async function verifyWalletSignature(wallet: string, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
   if (signature.length !== 64) return false;

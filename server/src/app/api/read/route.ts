@@ -4,6 +4,7 @@ import type { ReadResponse } from "@/lib/api";
 import type { UiError } from "@/lib/contract";
 import { clientKey, recordSpend, spendAvailable, takeLimit } from "@/lib/limits";
 import { MAX_BASE64_CHARS, READ_STATUS, prepareReceiptFile, readDepsFromEnv, readReceipt } from "@/lib/read-receipt";
+import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -34,51 +35,15 @@ const PAUSED: UiError = {
 };
 const FOREIGN: UiError = { kind: "unknown", message: "Receipts can only be read from the CostSnap app.", retryable: false };
 
-/**
- * A request a browser sent from another site's page, which could otherwise spend the reading budget through
- * its visitors. The app sends neither header.
- */
-function fromAnotherSite(req: Request): boolean {
-  const site = req.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") return true;
-  const origin = req.headers.get("origin");
-  if (!origin) return false;
-  try {
-    return new URL(origin).host !== (req.headers.get("host") ?? new URL(req.url).host);
-  } catch {
-    return true;
-  }
-}
-
 // The receipt and its fields are private: never cached, never logged.
 const NO_STORE = { "cache-control": "no-store" };
 
 const fail = (error: UiError, status: number) =>
   NextResponse.json<ReadResponse>({ ok: false, error }, { status, headers: NO_STORE });
 
-/** The body as text, or null once it grows past `max` bytes (whatever Content-Length said). */
-async function readBody(req: Request, max: number): Promise<string | null> {
-  const declared = Number(req.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > max) return null;
-  if (!req.body) return "";
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 export async function POST(req: Request) {
   if (fromAnotherSite(req)) return fail(FOREIGN, 403);
+  if (!declaresJson(req)) return fail(BAD_REQUEST, 415);
   const text = await readBody(req, MAX_BODY_BYTES).catch(() => undefined);
   if (text === null) return fail(TOO_LARGE, 413);
   let parsed: z.infer<typeof Body>;

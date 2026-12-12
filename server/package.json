@@ -5,7 +5,7 @@
   "type": "module",
   "description": "CostSnap server: reads receipts, finds the Solana payment, prices it with CoinGecko data and writes the signed proof.",
   "scripts": {
-    "dev": "node --env-file-if-exists=../.env node_modules/next/dist/bin/next dev",
+    "dev": "node --env-file-if-exists=../.env node_modules/next/dist/bin/next dev -H 127.0.0.1",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

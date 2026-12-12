@@ -11,12 +11,17 @@
 
 create table if not exists public.costsnap_limit_events (
   id bigint generated always as identity primary key,
-  kind text not null check (kind in ('read', 'match', 'attest')),
+  kind text not null,
   device_hash text,
   network_hash text,
   wallet_hash text,
   at timestamptz not null default now()
 );
+-- The kinds, set apart so that running this file again also updates the list on an existing table.
+alter table public.costsnap_limit_events drop constraint if exists costsnap_limit_events_kind_check;
+alter table public.costsnap_limit_events add constraint costsnap_limit_events_kind_check
+  check (kind in ('read', 'match', 'sample_match', 'attest', 'sample_attest'));
+
 create index if not exists costsnap_limit_events_kind_at
   on public.costsnap_limit_events (kind, at desc);
 create index if not exists costsnap_limit_events_device
@@ -58,7 +63,7 @@ declare
   v_since timestamptz;
   v_count bigint;
 begin
-  if p_kind is null or p_kind not in ('read', 'match', 'attest') then
+  if p_kind is null or p_kind not in ('read', 'match', 'sample_match', 'attest', 'sample_attest') then
     raise exception 'costsnap_take_limit: unknown kind';
   end if;
   if p_rules is null or jsonb_typeof(p_rules) <> 'array' then

@@ -5,6 +5,7 @@
  */
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { ADDRESS, BASE58_TEXT } from "./base58";
 import type { Granularity } from "./contract";
 
 export const ATTESTATION_HEADER = "CostSnap proof v1";
@@ -69,7 +70,14 @@ export function isoSeconds(input: string | number | Date): string {
   return new Date(input).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
+/**
+ * The text for the fields. Throws when a field would not read back as itself: a wallet or payment that is not
+ * base58, or a line break inside a field, which could add a line of its own to what the wallet signs.
+ */
 export function attestationText(f: AttestationFields): string {
+  if (!ADDRESS.test(f.signer) || !ADDRESS.test(f.payment.payer) || !BASE58_TEXT.test(f.payment.signature)) {
+    throw new Error("Attestation: the signer, payer or payment is not base58");
+  }
   const cur = f.receipt.currency.toUpperCase();
   const lines = [
     ATTESTATION_HEADER,
@@ -84,6 +92,7 @@ export function attestationText(f: AttestationFields): string {
   lines.push(`value: ${formatFiat(f.value)} ${cur}`);
   if (f.sample) lines.push(`sample: demo receipt; public payment by ${f.payment.payer}, not by the signer`);
   lines.push(`issued: ${isoSeconds(f.issuedAt)}`);
+  if (lines.some((line) => /[\r\n]/.test(line))) throw new Error("Attestation: a field holds a line break");
   return lines.join("\n");
 }
 
@@ -103,10 +112,16 @@ export interface ParsedAttestation {
 
 const GRANULARITIES: Granularity[] = ["1m", "5m", "hourly", "daily"];
 
-/** Reads a text written by attestationText. Returns null for anything else. */
+const KEYS = ["signer", "receipt sha256", "receipt total", "payment", "paid", "rate", "fx", "value", "sample", "issued"];
+
+/**
+ * Reads a text written by attestationText. Returns null for anything else, including a text that names a key
+ * twice or whose wallets and payment are not base58 (anyone can write a memo in this format).
+ */
 export function parseAttestationText(text: string): ParsedAttestation | null {
   const lines = text.split("\n");
   if (lines[0] !== ATTESTATION_HEADER) return null;
+  if (KEYS.some((key) => lines.filter((l) => l.startsWith(`${key}: `)).length > 1)) return null;
   const field = (key: string) => {
     const line = lines.find((l) => l.startsWith(`${key}: `));
     return line ? line.slice(key.length + 2) : null;
@@ -129,6 +144,7 @@ export function parseAttestationText(text: string): ParsedAttestation | null {
     }
     if (fxLine && !fx) return null;
     if (sampleLine && !sample) return null;
+    if (!ADDRESS.test(signer) || !BASE58_TEXT.test(payment) || (sample && !ADDRESS.test(sample[1]!))) return null;
     const granularity = rate[5] as Granularity;
     if (!GRANULARITIES.includes(granularity)) return null;
     return {

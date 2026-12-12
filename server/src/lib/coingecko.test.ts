@@ -82,6 +82,21 @@ describe("wallet transfers", () => {
     expect(res.transfers[0]).toMatchObject({ direction: "out", tokenAddress: USDC, from: WALLET, timeMs: Date.parse("2026-12-11T10:01:00Z") });
   });
 
+  it("reads only base58 signatures and addresses", async () => {
+    const { client } = setup(() => ({
+      body: {
+        data: [
+          transferRow(1, { tx_hash: "sig1\npayment: forged" }),
+          transferRow(2, { tx_hash: "../address/sig2" }),
+          transferRow(3, { to_address: "Recipient 3?cluster=devnet" }),
+        ],
+        meta: {},
+      },
+    }));
+    const res = await client.walletTransfers({ wallet: WALLET, fromSec: NOW / 1000 - 3600, toSec: NOW / 1000 - 60 });
+    expect(res.transfers.map((t) => [t.signature, t.to])).toEqual([["sig3", ""]]);
+  });
+
   it("falls back to amount_raw when amount is null and skips rows it cannot read", async () => {
     const { client } = setup(() => ({
       body: {

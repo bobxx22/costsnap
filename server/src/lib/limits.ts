@@ -13,14 +13,20 @@ import type { UiError } from "./contract";
 import { env, numberEnv } from "./env";
 import { DAY, HOUR, HttpError, fetchJson } from "./http";
 
-export type LimitKind = "read" | "match" | "attest";
+/**
+ * Kinds counted in the database when there is one. The sample flow has kinds of its own, so that using it up
+ * never blocks the searches and proofs of people's own receipts, and the other way round.
+ */
+export type LimitKind = "read" | "match" | "sample_match" | "attest" | "sample_attest";
+/** Kinds counted in this instance's memory only: cheap, frequent requests such as views of the proof page. */
+export type LocalLimitKind = "proof";
 
 export interface ClientKey {
   /** Random id the app makes once per install (DEVICE_HEADER), or null. */
   device: string | null;
   /** Caller IP from the platform headers, or null. */
   ip: string | null;
-  /** Wallet, for attest limits. */
+  /** Wallet, for match and attest limits. */
   wallet?: string;
 }
 
@@ -40,7 +46,7 @@ interface LimitRule {
 const limitError = (message: string): UiError => ({ kind: "limit", message, retryable: false });
 
 /** The limits of each kind of request, checked in this order; the first one reached is reported. */
-function limitRules(kind: LimitKind): LimitRule[] {
+function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
   switch (kind) {
     case "read":
       return [
@@ -58,18 +64,48 @@ function limitRules(kind: LimitKind): LimitRule[] {
         },
       ];
     case "match":
+      // Every search reads paid market and chain data, and the searched wallet need not be the caller's: the
+      // daily total bounds what anyone can spend, whatever devices, networks and wallets they use.
       return [
         {
+          scope: "total",
+          max: numberEnv("MATCH_DAILY_LIMIT", 800),
+          window: "utc_day",
+          error: limitError("Today's limit of payment searches is reached. Try again after 00:00 UTC, or try the sample receipt."),
+        },
+        {
           scope: "device",
-          max: 200,
+          max: 60,
           window: HOUR,
           error: limitError("Too many payment searches from this phone in the last hour. Try again later."),
         },
         {
+          scope: "wallet",
+          max: 30,
+          window: HOUR,
+          error: limitError("Too many payment searches for this wallet in the last hour. Try again later."),
+        },
+        {
           scope: "network",
-          max: 300,
+          max: 120,
           window: HOUR,
           error: limitError("Too many payment searches from your network in the last hour. Try again later."),
+        },
+      ];
+    case "sample_match":
+      // The sample always searches the same past window, which the cache answers after the first time.
+      return [
+        {
+          scope: "device",
+          max: 30,
+          window: HOUR,
+          error: limitError("Too many sample searches from this phone in the last hour. Try again later."),
+        },
+        {
+          scope: "network",
+          max: 60,
+          window: HOUR,
+          error: limitError("Too many sample searches from your network in the last hour. Try again later."),
         },
       ];
     case "attest":
@@ -99,7 +135,53 @@ function limitRules(kind: LimitKind): LimitRule[] {
           error: limitError("Too many proofs from your network in the last 24 hours. Try again later."),
         },
       ];
+    case "sample_attest":
+      // Any new key pair can sign a sample proof, and the sponsor pays for each one: a small daily total of its
+      // own, kept apart from the proofs of people's own receipts.
+      return [
+        {
+          scope: "total",
+          max: numberEnv("SAMPLE_ATTEST_DAILY_LIMIT", 150),
+          window: "utc_day",
+          error: limitError("Today's limit of sample proofs is reached. Try again after 00:00 UTC."),
+        },
+        {
+          scope: "device",
+          max: 5,
+          window: DAY,
+          error: limitError("This phone has written 5 sample proofs in the last 24 hours. Try again later."),
+        },
+        {
+          scope: "wallet",
+          max: 5,
+          window: DAY,
+          error: limitError("This wallet has written 5 sample proofs in the last 24 hours. Try again later."),
+        },
+        {
+          scope: "network",
+          max: 10,
+          window: DAY,
+          error: limitError("Too many sample proofs from your network in the last 24 hours. Try again later."),
+        },
+      ];
+    case "proof":
+      return [
+        {
+          scope: "network",
+          max: 120,
+          window: HOUR,
+          error: limitError("Too many proof checks from your network in the last hour. Try again later."),
+        },
+      ];
   }
+}
+
+/**
+ * Proofs the sponsor may pay for in one UTC day, sample or not. Checked against the sponsor's own transactions
+ * on chain, which every server instance sees, so it holds even without the database.
+ */
+export function proofsPerDay(): number {
+  return numberEnv("ATTEST_DAILY_LIMIT", 300) + numberEnv("SAMPLE_ATTEST_DAILY_LIMIT", 150);
 }
 
 /** Dollars per UTC day for reading receipts (AI_BUDGET_DAILY_USD, default 3). */
@@ -178,7 +260,7 @@ class MemoryCounters {
   private spend = { day: -1, usd: 0 };
 
   /** Index of the first rule the request would break, or -1 after counting it. */
-  take(kind: LimitKind, subjects: Subjects, rules: LimitRule[], now: number): number {
+  take(kind: LimitKind | LocalLimitKind, subjects: Subjects, rules: LimitRule[], now: number): number {
     for (const [i, rule] of rules.entries()) {
       const key = this.key(kind, rule.scope, subjects);
       if (key === null) continue;
@@ -191,7 +273,7 @@ class MemoryCounters {
   }
 
   /** Counts a request without checking it (the database already did). */
-  add(kind: LimitKind, subjects: Subjects, now: number): void {
+  add(kind: LimitKind | LocalLimitKind, subjects: Subjects, now: number): void {
     for (const scope of ["device", "network", "wallet", "total"] as const) {
       const key = this.key(kind, scope, subjects);
       if (key === null) continue;
@@ -214,7 +296,7 @@ class MemoryCounters {
     this.spend = { day, usd: (this.spend.day === day ? this.spend.usd : 0) + usd };
   }
 
-  private key(kind: LimitKind, scope: LimitRule["scope"], subjects: Subjects): string | null {
+  private key(kind: LimitKind | LocalLimitKind, scope: LimitRule["scope"], subjects: Subjects): string | null {
     if (scope === "total") return `${kind}|total`;
     const subject = subjects[scope];
     return subject ? `${kind}|${scope}|${subject}` : null;
@@ -316,6 +398,12 @@ export async function takeLimit(kind: LimitKind, key: ClientKey, now: number = D
     }
   }
   return result(rules, memory.take(kind, subjects, rules, now));
+}
+
+/** Counts one request of a local kind in this instance's memory when it is within the limits. */
+export function takeLocalLimit(kind: LocalLimitKind, key: ClientKey, now: number = Date.now()): LimitResult {
+  const rules = limitRules(kind);
+  return result(rules, memory.take(kind, subjectsOf(key), rules, now));
 }
 
 /** Whether the daily reading budget still has room (spent today, UTC, is below AI_BUDGET_DAILY_USD). */

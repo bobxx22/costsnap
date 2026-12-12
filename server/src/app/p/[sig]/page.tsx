@@ -1,9 +1,12 @@
 import { getSeekerGenesisTokens } from "@solana-mobile/skr-genesis-token";
 import { address, createSolanaRpc } from "@solana/kit";
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { readAttestation, sponsorAddresses, type ReadAttestation } from "@/lib/attestation-tx";
 import { env, historyRpcUrl, solanaNetwork, solanaRpcUrl } from "@/lib/env";
+import { cached, MINUTE, sharedCache } from "@/lib/http";
+import { clientKey, takeLocalLimit } from "@/lib/limits";
 import { checkPayment, type PaymentCheck } from "@/lib/payment-check";
 import { HashCheck } from "./hash-check";
 import styles from "./proof.module.css";
@@ -29,11 +32,11 @@ function rpc() {
 
 /** Payments are always mainnet; proofs and signers follow the configured network. */
 function mainnetTx(id: string) {
-  return `https://explorer.solana.com/tx/${id}`;
+  return `https://explorer.solana.com/tx/${encodeURIComponent(id)}`;
 }
 
 function explorer(kind: "tx" | "address", id: string) {
-  return `https://explorer.solana.com/${kind}/${id}${solanaNetwork() === "devnet" ? "?cluster=devnet" : ""}`;
+  return `https://explorer.solana.com/${kind}/${encodeURIComponent(id)}${solanaNetwork() === "devnet" ? "?cluster=devnet" : ""}`;
 }
 
 function short(value: string, head = 6, tail = 6) {
@@ -53,21 +56,81 @@ function utc(iso: string) {
   return Number.isNaN(d.getTime()) ? iso : `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
+interface Checks {
+  proof: ReadAttestation;
+  payment: PaymentCheck | null;
+  /** The signing wallet's Seeker Genesis Token, when it holds one. */
+  seeker: { member: string } | null;
+  checkedAt: string;
+}
+
+/** How long a proof's checks are reused: a confirmed proof and its payment do not change. */
+const CHECKS_TTL = 10 * MINUTE;
+
+function writtenByCostSnap(proof: ReadAttestation): boolean {
+  const sponsors = sponsorAddresses(env("SOLANA_SPONSOR_SECRET"), env("SPONSOR_ADDRESSES"));
+  return proof.feePayer !== null && sponsors.includes(proof.feePayer);
+}
+
+const signatureOk = (proof: ReadAttestation) => proof.signatureValid && proof.consistent && !proof.failed;
+
+/** Reads the proof and checks its payment on chain. Throws only when the proof itself cannot be read. */
+async function runChecks(sig: string): Promise<Checks> {
+  const proof = await readAttestation(rpc(), sig);
+  const checkedAt = new Date().toISOString();
+  if (!proof.found || !proof.parsed) return { proof, payment: null, seeker: null, checkedAt };
+  const a = proof.parsed;
+  let payment: PaymentCheck | null = null;
+  try {
+    payment = await checkPayment(createSolanaRpc(historyRpcUrl()), a.payment, a.sample?.payer ?? a.signer, a.paid.symbol);
+  } catch {
+    payment = null;
+  }
+  // The signature proves control of the wallet; if that wallet holds a Seeker Genesis Token, the proof was signed
+  // by the owner of a Seeker phone. Informational: no token is not a failure.
+  let seeker: Checks["seeker"] = null;
+  if (writtenByCostSnap(proof) && signatureOk(proof)) {
+    try {
+      const tokens = await getSeekerGenesisTokens(createSolanaRpc(historyRpcUrl()), address(a.signer), {
+        abortSignal: AbortSignal.timeout(6000),
+      });
+      if (tokens[0]) seeker = { member: tokens[0].memberNumber.toString() };
+    } catch {
+      seeker = null;
+    }
+  }
+  return { proof, payment, seeker, checkedAt };
+}
+
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <main className={styles.page}>
+      <h1 className={styles.title}>CostSnap proof</h1>
+      <p className={styles.bad}>{children}</p>
+    </main>
+  );
+}
+
 export default async function ProofPage({ params }: { params: Promise<{ sig: string }> }) {
   const { sig } = await params;
   if (!SIGNATURE.test(sig)) notFound();
 
-  let proof: ReadAttestation;
-  try {
-    proof = await readAttestation(rpc(), sig);
-  } catch {
-    return (
-      <main className={styles.page}>
-        <h1 className={styles.title}>CostSnap proof</h1>
-        <p className={styles.bad}>Solana could not be reached. Reload the page in a minute.</p>
-      </main>
-    );
+  // Checks already made are shown again for free; new lookups are limited per network, so nobody can spend the
+  // server's chain reads by asking for page after page.
+  const key = `proof-checks:${sig}`;
+  if ((await sharedCache.get(key)) === undefined) {
+    const limit = takeLocalLimit("proof", clientKey(await headers()));
+    if (!limit.ok) return <Notice>{limit.error.message}</Notice>;
   }
+
+  let checks: Checks;
+  try {
+    // Kept only once the proof is confirmed and its payment was read: a proof still landing is read again.
+    checks = await cached(sharedCache, key, CHECKS_TTL, () => runChecks(sig), (c) => c.proof.blockTime !== null && c.payment !== null);
+  } catch {
+    return <Notice>Solana could not be reached. Reload the page in a minute.</Notice>;
+  }
+  const { proof, payment, seeker } = checks;
 
   if (!proof.found || !proof.parsed) {
     return (
@@ -85,30 +148,8 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
 
   const a = proof.parsed;
   const payer = a.sample?.payer ?? a.signer;
-  let payment: PaymentCheck | null = null;
-  try {
-    payment = await checkPayment(createSolanaRpc(historyRpcUrl()), a.payment, payer, a.paid.symbol);
-  } catch {
-    payment = null;
-  }
-
-  const sponsors = sponsorAddresses(env("SOLANA_SPONSOR_SECRET"), env("SPONSOR_ADDRESSES"));
-  const writtenByCostSnap = proof.feePayer !== null && sponsors.includes(proof.feePayer);
-  const sigOk = proof.signatureValid && proof.consistent && !proof.failed;
-
-  // The signature above proves control of the wallet; if that wallet holds a Seeker Genesis Token, the proof was
-  // signed by the owner of a Seeker phone. Informational: no token is not a failure.
-  let seeker: { member: string } | null = null;
-  if (writtenByCostSnap && sigOk) {
-    try {
-      const tokens = await getSeekerGenesisTokens(createSolanaRpc(historyRpcUrl()), address(a.signer), {
-        abortSignal: AbortSignal.timeout(6000),
-      });
-      if (tokens[0]) seeker = { member: tokens[0].memberNumber.toString() };
-    } catch {
-      seeker = null;
-    }
-  }
+  const fromCostSnap = writtenByCostSnap(proof);
+  const sigOk = signatureOk(proof);
   const timeOk = payment?.blockTime ? Math.abs(Date.parse(payment.blockTime) - Date.parse(a.paid.time)) <= 1000 : false;
   const amountOk = payment?.amountOut !== null && payment?.amountOut !== undefined ? Math.abs(payment.amountOut - a.paid.amount) <= Math.max(1e-6, a.paid.amount * 1e-6) : false;
   const usesGeckoTerminal = /GeckoTerminal/i.test(a.rate.source);
@@ -121,7 +162,7 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
         <span className={styles.network}>{solanaNetwork() === "devnet" ? "Solana devnet" : "Solana mainnet"}</span>
       </header>
 
-      {!writtenByCostSnap ? (
+      {!fromCostSnap ? (
         <p className={styles.foreign} role="alert">
           CostSnap did not write this transaction. Its text follows CostSnap&apos;s format, but its rate and value were not
           prepared by CostSnap: do not rely on them.
@@ -195,9 +236,9 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
       </section>
 
       <section className={styles.checks} aria-label="Checks">
-        <h2 className={styles.h2}>Checked just now</h2>
+        <h2 className={styles.h2}>Checked on Solana at {utc(checks.checkedAt)}</h2>
         <ul>
-          <Check ok={writtenByCostSnap}>
+          <Check ok={fromCostSnap}>
             Written by CostSnap{proof.feePayer ? ` (fee paid by ${short(proof.feePayer, 4, 4)})` : ""}, which prepared this text and its rate.
           </Check>
           <Check ok={sigOk}>

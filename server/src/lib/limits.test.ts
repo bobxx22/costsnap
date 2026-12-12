@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientKey } from "./limits";
+import type { ClientKey, LimitKind } from "./limits";
 
 // Device ids, addresses and wallets below are made up for the tests.
 
@@ -15,7 +15,15 @@ async function limits() {
 }
 
 beforeEach(() => {
-  for (const name of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ATTEST_DAILY_LIMIT", "AI_BUDGET_DAILY_USD", "SOLANA_SPONSOR_SECRET"]) {
+  for (const name of [
+    "SUPABASE_URL",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "ATTEST_DAILY_LIMIT",
+    "SAMPLE_ATTEST_DAILY_LIMIT",
+    "MATCH_DAILY_LIMIT",
+    "AI_BUDGET_DAILY_USD",
+    "SOLANA_SPONSOR_SECRET",
+  ]) {
     vi.stubEnv(name, "");
   }
 });
@@ -27,8 +35,8 @@ afterEach(() => {
 });
 
 async function takeMany(
-  take: (kind: "read" | "match" | "attest", key: ClientKey, now?: number) => Promise<{ ok: boolean }>,
-  kind: "read" | "match" | "attest",
+  take: (kind: LimitKind, key: ClientKey, now?: number) => Promise<{ ok: boolean }>,
+  kind: LimitKind,
   count: number,
   key: (i: number) => ClientKey,
   now: (i: number) => number,
@@ -84,13 +92,64 @@ describe("read limits", () => {
 });
 
 describe("match and attest limits", () => {
-  it("allows 200 searches per device per hour", async () => {
+  it("allows 60 searches per device per hour", async () => {
     const { takeLimit } = await limits();
     const key = { device: "device-a", ip: "203.0.113.7" };
-    await takeMany(takeLimit, "match", 200, () => key, (i) => T0 + i * 1000);
+    await takeMany(takeLimit, "match", 60, () => key, (i) => T0 + i * 1000);
     expect((await takeLimit("match", key, T0 + 300_000)).ok).toBe(false);
     expect((await takeLimit("match", { device: "device-b", ip: "203.0.113.7" }, T0 + 300_000)).ok).toBe(true);
     expect((await takeLimit("match", key, T0 + HOUR + 1)).ok).toBe(true);
+  });
+
+  it("allows 30 searches of one wallet per hour, whatever the device and network", async () => {
+    const { takeLimit } = await limits();
+    await takeMany(takeLimit, "match", 30, (i) => ({ device: `device-${i}`, ip: `198.51.100.${i}`, wallet: WALLET }), (i) => T0 + i);
+    const refused = await takeLimit("match", { device: "device-z", ip: "192.0.2.1", wallet: WALLET }, T0 + 100);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.message).toMatch(/this wallet/);
+    expect((await takeLimit("match", { device: "device-z", ip: "192.0.2.1", wallet: "another-wallet" }, T0 + 100)).ok).toBe(true);
+  });
+
+  it("stops all searches at MATCH_DAILY_LIMIT until 00:00 UTC, but not the sample", async () => {
+    vi.stubEnv("MATCH_DAILY_LIMIT", "5");
+    const { takeLimit } = await limits();
+    const key = (i: number) => ({ device: `device-${i}`, ip: `198.51.100.${i}`, wallet: `wallet-${i}` });
+    await takeMany(takeLimit, "match", 5, key, (i) => T0 + i);
+
+    const refused = await takeLimit("match", key(99), T0 + HOUR);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.message).toMatch(/00:00 UTC/);
+    expect((await takeLimit("sample_match", key(99), T0 + HOUR)).ok).toBe(true);
+    expect((await takeLimit("match", key(99), Date.parse("2026-12-13T00:00:00Z"))).ok).toBe(true);
+  });
+
+  it("keeps sample proofs to a small quota of their own", async () => {
+    const { takeLimit } = await limits();
+    await takeMany(takeLimit, "sample_attest", 5, () => ({ device: "device-a", ip: "203.0.113.7", wallet: WALLET }), (i) => T0 + i);
+    // Five per phone and per wallet; a sixth from either is refused.
+    const byDevice = await takeLimit("sample_attest", { device: "device-a", ip: "203.0.113.8", wallet: "wallet-new" }, T0 + 100);
+    expect(byDevice.ok).toBe(false);
+    if (!byDevice.ok) expect(byDevice.error.message).toMatch(/5 sample proofs/);
+    // The phone can still write proofs of its own receipts.
+    expect((await takeLimit("attest", { device: "device-a", ip: "203.0.113.7", wallet: WALLET }, T0 + 100)).ok).toBe(true);
+  });
+
+  it("stops sample proofs at SAMPLE_ATTEST_DAILY_LIMIT without touching the others", async () => {
+    vi.stubEnv("SAMPLE_ATTEST_DAILY_LIMIT", "3");
+    const { takeLimit } = await limits();
+    const key = (i: number) => ({ device: `device-${i}`, ip: `198.51.100.${i}`, wallet: `wallet-${i}` });
+    await takeMany(takeLimit, "sample_attest", 3, key, (i) => T0 + i);
+    const refused = await takeLimit("sample_attest", key(99), T0 + 100);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.message).toMatch(/sample proofs is reached/);
+    expect((await takeLimit("attest", key(99), T0 + 100)).ok).toBe(true);
+  });
+
+  it("allows the sponsor both daily totals together", async () => {
+    vi.stubEnv("ATTEST_DAILY_LIMIT", "40");
+    vi.stubEnv("SAMPLE_ATTEST_DAILY_LIMIT", "2");
+    const { proofsPerDay } = await limits();
+    expect(proofsPerDay()).toBe(42);
   });
 
   it("allows 20 proofs per device and 20 per wallet a day", async () => {
@@ -119,6 +178,22 @@ describe("match and attest limits", () => {
     const midnight = Date.parse("2026-12-13T00:00:00Z");
     expect((await takeLimit("attest", key(99), midnight - 1)).ok).toBe(false);
     expect((await takeLimit("attest", key(99), midnight)).ok).toBe(true);
+  });
+});
+
+describe("proof page views", () => {
+  it("allows 120 new lookups per network per hour, counted in memory only", async () => {
+    vi.stubEnv("SUPABASE_URL", "https://example-project.supabase.co/");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sb_secret_made_up_for_tests");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { takeLocalLimit } = await limits();
+    for (let i = 0; i < 120; i++) expect(takeLocalLimit("proof", { device: null, ip: "203.0.113.7" }, T0 + i).ok).toBe(true);
+    const refused = takeLocalLimit("proof", { device: null, ip: "203.0.113.7" }, T0 + 500);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.message).toMatch(/proof checks/);
+    expect(takeLocalLimit("proof", { device: null, ip: "203.0.113.8" }, T0 + 500).ok).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

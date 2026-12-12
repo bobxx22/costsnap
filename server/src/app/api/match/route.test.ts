@@ -53,7 +53,8 @@ describe("POST /api/match", () => {
     const res = await post(body);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual(result);
-    expect(takeLimit).toHaveBeenCalledWith("match", { device: "device-1", ip: null, wallet: undefined });
+    // The sample counts apart from searches of a wallet.
+    expect(takeLimit).toHaveBeenCalledWith("sample_match", { device: "device-1", ip: null, wallet: undefined });
     const [input, deps, now] = runMatch.mock.calls[0]!;
     expect(input).toEqual({ ...body, receipt: { ...body.receipt, currency: "UAH" } });
     expect(deps).toEqual({ fake: true });
@@ -72,7 +73,6 @@ describe("POST /api/match", () => {
       { ...body, receipt: { ...body.receipt, currency: "US" } },
       { ...body, receipt: { ...body.receipt, unsure: ["total"] } },
       { ...body, receipt: { ...body.receipt, merchant: "x".repeat(201) } },
-      JSON.stringify({ ...body, padding: "x".repeat(20_000) }),
     ];
     for (const payload of bad) {
       const res = await post(payload);
@@ -84,6 +84,22 @@ describe("POST /api/match", () => {
     }
     expect(takeLimit).not.toHaveBeenCalled();
     expect(runMatch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a body over 16 KB unread", async () => {
+    const res = await post(JSON.stringify({ ...body, padding: "x".repeat(20_000) }));
+    expect(res.status).toBe(413);
+    expect(takeLimit).not.toHaveBeenCalled();
+  });
+
+  it("refuses other sites' pages and bodies not sent as JSON, before counting", async () => {
+    runMatch.mockResolvedValue({ ok: true, options: [], suggested: null });
+    expect((await post(body, { "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect((await post(body, { origin: "https://elsewhere.example" })).status).toBe(403);
+    expect((await post(body, { "content-type": "text/plain" })).status).toBe(415);
+    expect((await post(body, { "content-type": "application/x-www-form-urlencoded" })).status).toBe(415);
+    expect(takeLimit).not.toHaveBeenCalled();
+    expect((await post(body, { "sec-fetch-site": "same-origin", "content-type": "application/json; charset=utf-8" })).status).toBe(200);
   });
 
   it("answers 429 with the limit error when the client is over its limit", async () => {
@@ -125,5 +141,7 @@ describe("POST /api/match", () => {
     const res = await post({ ...rest, receipt: { ...body.receipt, time: null, merchant: null } });
     expect(res.status).toBe(200);
     expect(runMatch.mock.calls[0]![0].sample).toBeUndefined();
+    // A search of a wallet counts against that wallet too.
+    expect(takeLimit).toHaveBeenCalledWith("match", { device: "device-1", ip: null, wallet: body.wallet });
   });
 });

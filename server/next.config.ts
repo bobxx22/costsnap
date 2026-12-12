@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
-// Sent with every response: no framing, no plugins or <base> tricks, no content-type guessing.
+// Sent with every response: HTTPS only, no framing, no plugins or <base> tricks, no content-type guessing.
 const SECURITY_HEADERS = [
+  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

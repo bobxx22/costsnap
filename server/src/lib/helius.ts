@@ -5,7 +5,8 @@
  */
 
 import { historyRpcUrl } from "./env";
-import { cached, fetchJson, MINUTE, type Cache, type FetchLike } from "./http";
+import { BASE58_TEXT } from "./base58";
+import { cached, fetchJson, HOUR, MINUTE, type Cache, type FetchLike } from "./http";
 import { NATIVE_SOL_PSEUDO_MINT } from "./tokens";
 
 const PAGE_SIZE = 100;
@@ -82,9 +83,12 @@ export async function getOutgoingSolTransfers(
   const from = Math.floor(fromSec);
   const to = Math.floor(toSec);
   if (from > to) return { transfers: [], truncated: false, coveredToSec: to };
-  const maxPages = Math.max(1, opts.maxPages ?? 10);
+  // 3 pages hold 300 transfers: far more than a person sends in two days, and a bound on what one search spends.
+  const maxPages = Math.max(1, opts.maxPages ?? 3);
   const load = () => readPages(wallet, from, to, maxPages, opts.fetch ?? ((input, init) => fetch(input, init)), opts.rpcUrl ?? historyRpcUrl());
-  return cached(opts.cache, `helius:sol-out:${wallet}:${from}:${to}:${maxPages}`, MINUTE, load);
+  // A window that ended hours ago no longer changes: the same search again costs nothing for a while.
+  const ttl = to < Math.floor(Date.now() / 1000) - 2 * 3600 ? 6 * HOUR : MINUTE;
+  return cached(opts.cache, `helius:sol-out:${wallet}:${from}:${to}:${maxPages}`, ttl, load);
 }
 
 async function readPages(
@@ -146,10 +150,11 @@ async function readPages(
 
 function parseRow(row: RpcRow): SolTransfer | null {
   if (row.mint !== NATIVE_SOL_PSEUDO_MINT) return null;
-  const signature = typeof row.signature === "string" ? row.signature : "";
+  // Only base58: anything else could break the explorer link or the text the wallet signs.
+  const signature = typeof row.signature === "string" && BASE58_TEXT.test(row.signature) ? row.signature : "";
   const blockTime = typeof row.blockTime === "number" ? row.blockTime : NaN;
-  const from = typeof row.fromUserAccount === "string" ? row.fromUserAccount : "";
-  const to = typeof row.toUserAccount === "string" ? row.toUserAccount : "";
+  const from = typeof row.fromUserAccount === "string" && BASE58_TEXT.test(row.fromUserAccount) ? row.fromUserAccount : "";
+  const to = typeof row.toUserAccount === "string" && BASE58_TEXT.test(row.toUserAccount) ? row.toUserAccount : "";
   const decimals = typeof row.decimals === "number" ? row.decimals : 9;
   let amount = typeof row.amount === "string" && /^\d+$/.test(row.amount) ? Number(row.amount) / 10 ** decimals : NaN;
   if (!Number.isFinite(amount)) amount = Number(row.uiAmount);

@@ -102,6 +102,26 @@ describe("seal", () => {
   });
 });
 
+describe("attestation text hardening", () => {
+  it("refuses fields that would add a line or are not base58", () => {
+    expect(() => attestationText({ ...base, receipt: { ...base.receipt, timeZone: "Europe/Kyiv\npayment: X" } })).toThrow(/line break/);
+    expect(() => attestationText({ ...base, rate: { ...base.rate, source: "CoinGecko\r\nvalue: 1.00 UAH" } })).toThrow(/line break/);
+    expect(() => attestationText({ ...base, payment: { ...base.payment, signature: "../address/x" } })).toThrow(/base58/);
+    expect(() => attestationText({ ...base, signer: "not a wallet" })).toThrow(/base58/);
+  });
+
+  it("does not read a text that names a key twice or has odd wallets", () => {
+    const text = attestationText(base);
+    expect(parseAttestationText(`${text}\nvalue: 9999.00 UAH`)).toBeNull();
+    expect(parseAttestationText(text.replace(`signer: ${base.signer}`, "signer: ../tx/evil"))).toBeNull();
+    expect(parseAttestationText(text.replace(`payment: ${base.payment.signature}`, "payment: abc?cluster=devnet"))).toBeNull();
+    const payer = "H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS";
+    const sample = attestationText({ ...base, sample: true, payment: { ...base.payment, payer } });
+    expect(parseAttestationText(sample)).not.toBeNull();
+    expect(parseAttestationText(sample.replace(`public payment by ${payer}`, "public payment by ../x"))).toBeNull();
+  });
+});
+
 describe("wallet signature", () => {
   it("verifies the wallet's ed25519 signature over the exact bytes", async () => {
     const wallet = await generateKeyPairSigner();

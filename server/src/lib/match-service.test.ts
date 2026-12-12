@@ -110,7 +110,7 @@ afterEach(() => {
 
 describe("runMatch", () => {
   it("finds, prices, ranks and seals: the attestation is the exact text, readable and sealed", async () => {
-    const { deps, queries, solCalls } = world({ usdc: [["sigUsdc", "2026-12-10T19:56:00Z", 50]], sol: [["sigSol", "2026-12-10T20:30:00Z", 0.3]] });
+    const { deps, queries, solCalls } = world({ usdc: [["sigUsdc", "2026-12-10T19:56:00Z", 50]], sol: [["sigNative", "2026-12-10T20:30:00Z", 0.3]] });
     const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH.toUpperCase() }, deps, NOW));
     // Window: 2 h before to 48 h after 19:53Z, cut at now.
     expect(queries[0]).toMatchObject({ wallet: WALLET, fromSec: sec("2026-12-10T17:53:00Z"), toSec: NOW / 1000 - 5, token: USDC });
@@ -142,12 +142,12 @@ describe("runMatch", () => {
     const { deps, queries } = world({
       usdc: [
         [SAMPLE.paymentSignature, "2026-12-10T19:55:45Z", 49.02],
-        ["sigOtherUsdc", t(1), 52.1],
+        ["sigNextUsdc", t(1), 52.1],
       ],
       // The payer also sends other people's SOL withdrawals worth the same at that time.
       sol: [
-        ["sigSol1", t(-4), 0.98],
-        ["sigSol2", t(10), 0.981],
+        ["sigNative1", t(-4), 0.98],
+        ["sigNative2", t(10), 0.981],
       ],
     });
     const res = okResult(
@@ -200,9 +200,9 @@ describe("runMatch", () => {
   });
 
   it("a UAH receipt paid in SOL is valued at that minute's pool price and CoinGecko's USD rate", async () => {
-    const { deps } = world({ sol: [["sigSol", "2026-12-10T19:58:20Z", 1]] });
+    const { deps } = world({ sol: [["sigNative", "2026-12-10T19:58:20Z", 1]] });
     const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH }, deps, NOW));
-    expect(res.suggested).toBe("sigSol");
+    expect(res.suggested).toBe("sigNative");
     const v = res.options[0]!.valuation;
     expect(v.rate).toMatchObject({ usd: 50, fiat: 2250, granularity: "1m", at: "2026-12-10T19:58:00Z", source: "GeckoTerminal 1-minute candle, Orca SOL/USDC pool" });
     expect(v.rate.fx).toEqual({ usdToFiat: 45, at: "2026-12-10T20:00:00Z", source: "CoinGecko" });

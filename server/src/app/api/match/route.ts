@@ -5,6 +5,7 @@ import type { UiError } from "@/lib/contract";
 import { MissingConfigError } from "@/lib/env";
 import { clientKey, takeLimit } from "@/lib/limits";
 import { defaultMatchDeps, runMatch, type MatchDeps } from "@/lib/match-service";
+import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
 import { isValidTimeZone } from "@/lib/time";
 
 export const runtime = "nodejs";
@@ -48,19 +49,27 @@ const STATUS: Record<UiError["kind"], number> = {
 
 const fail = (error: UiError, status: number) => NextResponse.json<MatchResponse>({ ok: false, error }, { status });
 
+const BAD_REQUEST: UiError = { kind: "unknown", message: "The request was not understood. Go back and try again.", retryable: false };
+
 export async function POST(req: Request) {
+  if (fromAnotherSite(req)) {
+    return fail({ kind: "unknown", message: "Payments can only be searched from the CostSnap app.", retryable: false }, 403);
+  }
+  if (!declaresJson(req)) return fail(BAD_REQUEST, 415);
   let body: z.infer<typeof Body>;
   try {
-    const declared = Number(req.headers.get("content-length"));
-    if (declared > MAX_BODY_BYTES) throw new Error("too large");
-    const text = await req.text();
-    if (text.length > MAX_BODY_BYTES) throw new Error("too large");
+    const text = await readBody(req, MAX_BODY_BYTES);
+    if (text === null) return fail(BAD_REQUEST, 413);
     body = Body.parse(JSON.parse(text));
   } catch {
-    return fail({ kind: "unknown", message: "The request was not understood. Go back and try again.", retryable: false }, 400);
+    return fail(BAD_REQUEST, 400);
   }
 
-  const limit = await takeLimit("match", clientKey(req.headers));
+  // The sample searches one fixed public payment; a search of a wallet counts against that wallet too.
+  const limit =
+    body.sample === true
+      ? await takeLimit("sample_match", clientKey(req.headers))
+      : await takeLimit("match", clientKey(req.headers, body.wallet));
   if (!limit.ok) return fail(limit.error, 429);
 
   let deps: MatchDeps;

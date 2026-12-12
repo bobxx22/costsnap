@@ -68,6 +68,12 @@ describe("outgoing SOL from Helius", () => {
     ]);
   });
 
+  it("reads only base58 signatures and addresses", async () => {
+    const { fetchFn } = setup([{ data: [row(1, { signature: "sig1\nforged" }), row(2, { toUserAccount: "Recipient 2/evil" })] }]);
+    const res = await getOutgoingSolTransfers(WALLET, 1_800_000_000, 1_800_003_600, { fetch: fetchFn, rpcUrl: RPC });
+    expect(res.transfers.map((t) => [t.signature, t.to])).toEqual([["sig2", ""]]);
+  });
+
   it("keeps several movements of one transaction, drops repeated rows, other mints and other senders", async () => {
     const { fetchFn } = setup([
       {

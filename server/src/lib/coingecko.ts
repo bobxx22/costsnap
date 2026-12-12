@@ -6,6 +6,7 @@
  * entry at a day). Errors carry only the host and status (see http.ts); the key travels in a header.
  */
 
+import { BASE58_TEXT } from "./base58";
 import { cached, DAY, fetchJson, HOUR, MINUTE, sharedCache, type Cache, type FetchLike } from "./http";
 
 export const COINGECKO_PRO_BASE = "https://pro-api.coingecko.com/api/v3";
@@ -67,7 +68,10 @@ export interface CoinGeckoOptions {
   cache?: Cache;
   clock?: () => number;
   baseUrl?: string;
-  /** Pages read per wallet-transfers call before stopping with `truncated`. */
+  /**
+   * Pages read per wallet-transfers call before stopping with `truncated` (default 3, i.e. 900 transfers of one
+   * token: far more than a person sends in two days, and a bound on what one search can spend).
+   */
   maxTransferPages?: number;
 }
 
@@ -94,7 +98,7 @@ export class CoinGeckoClient {
     this.cache = opts.cache ?? sharedCache;
     this.clock = opts.clock ?? Date.now;
     this.baseUrl = (opts.baseUrl ?? COINGECKO_PRO_BASE).replace(/\/+$/, "");
-    this.maxTransferPages = Math.max(1, opts.maxTransferPages ?? 10);
+    this.maxTransferPages = Math.max(1, opts.maxTransferPages ?? 3);
   }
 
   /** Latest second the API accepts as `to` (it refuses times in the future), with a little clock slack. */
@@ -111,7 +115,8 @@ export class CoinGeckoClient {
     if (to - from > MAX_TRANSFER_WINDOW_SEC) throw new RangeError("Wallet transfers: the window is longer than 30 days");
     const direction = q.direction ?? "out";
     const key = `cg:transfers:${q.wallet}:${direction}:${q.token ?? "*"}:${from}:${to}`;
-    const ttl = to >= nowSec - 10 * 60 ? MINUTE : 10 * MINUTE;
+    // A window that ended hours ago no longer changes: the same search again costs nothing for a while.
+    const ttl = to >= nowSec - 10 * 60 ? MINUTE : to >= nowSec - 2 * 3600 ? 10 * MINUTE : 6 * HOUR;
     return cached(this.cache, key, ttl, async () => {
       const transfers: WalletTransfer[] = [];
       const seen = new Set<string>();
@@ -296,7 +301,8 @@ function toNumber(v: unknown): number | null {
 function parseTransfer(row: unknown): WalletTransfer | null {
   if (!isRecord(row) || !isRecord(row.attributes)) return null;
   const a = row.attributes;
-  const signature = typeof a.tx_hash === "string" ? a.tx_hash : "";
+  // Only base58: anything else could break the explorer link or the text the wallet signs.
+  const signature = typeof a.tx_hash === "string" && BASE58_TEXT.test(a.tx_hash) ? a.tx_hash : "";
   const timeMs = typeof a.block_timestamp === "string" ? Date.parse(a.block_timestamp) : NaN;
   const direction = a.direction === "in" || a.direction === "out" ? a.direction : null;
   const tokenAddress = typeof a.token_address === "string" ? a.token_address : "";
@@ -307,8 +313,8 @@ function parseTransfer(row: unknown): WalletTransfer | null {
     amount = raw !== null && decimals !== null && decimals >= 0 && decimals <= 18 ? raw / 10 ** decimals : null;
   }
   if (!signature || !Number.isFinite(timeMs) || !direction || !tokenAddress || amount === null || amount < 0) return null;
-  const from = typeof a.from_address === "string" ? a.from_address : "";
-  const to = typeof a.to_address === "string" ? a.to_address : "";
+  const from = typeof a.from_address === "string" && BASE58_TEXT.test(a.from_address) ? a.from_address : "";
+  const to = typeof a.to_address === "string" && BASE58_TEXT.test(a.to_address) ? a.to_address : "";
   const id = typeof row.id === "string" && row.id ? row.id : `${signature}:${tokenAddress}:${from}:${to}:${amount}`;
   return { id, signature, timeMs, direction, tokenAddress, symbol: typeof a.symbol === "string" ? a.symbol : "", amount, from, to };
 }

@@ -211,6 +211,16 @@ function bigintSafe(_key: string, value: unknown) {
   return typeof value === "bigint" ? Number(value) : value;
 }
 
+/**
+ * Transactions the sponsor took part in since `sinceSec` (unix seconds), counting at most `atMost` (up to 1000):
+ * the proofs it paid for, read from chain, so every server instance counts the same ones.
+ */
+export async function sponsorTransactionsSince(rpc: Rpc, sponsor: Address, sinceSec: number, atMost: number): Promise<number> {
+  const limit = Math.max(1, Math.min(1000, Math.floor(atMost)));
+  const list = await rpc.getSignaturesForAddress(sponsor, { limit, commitment: "confirmed" }).send();
+  return list.filter((s) => s.blockTime === null || Number(s.blockTime) >= sinceSec).length;
+}
+
 export interface ReadAttestation {
   signature: string;
   /** null while the transaction is not found. */

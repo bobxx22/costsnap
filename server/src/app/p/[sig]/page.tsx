@@ -26,6 +26,11 @@ function rpc() {
   }
 }
 
+/** Payments are always mainnet; proofs and signers follow the configured network. */
+function mainnetTx(id: string) {
+  return `https://explorer.solana.com/tx/${id}`;
+}
+
 function explorer(kind: "tx" | "address", id: string) {
   return `https://explorer.solana.com/${kind}/${id}${solanaNetwork() === "devnet" ? "?cluster=devnet" : ""}`;
 }
@@ -150,7 +155,7 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
           </dd>
           <dt>Payment</dt>
           <dd className="mono">
-            {a.paid.amount} {a.paid.symbol} at {utc(a.paid.time)} · <a href={explorer("tx", a.payment)}>{short(a.payment)}</a>
+            {a.paid.amount} {a.paid.symbol} at {utc(a.paid.time)} · <a href={mainnetTx(a.payment)}>{short(a.payment)}</a>
           </dd>
           <dt>Signed by</dt>
           <dd className="mono">
@@ -191,7 +196,7 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
         <h2 className={styles.h2}>What this proves, and what it does not</h2>
         <p>
           It proves that the holder of the wallet stated, at the time written, that a receipt with this SHA-256 was paid by this
-          Solana payment, valued at a market rate of that minute from CoinGecko data. It does not prove that the receipt itself is
+          Solana payment, valued with CoinGecko market data at the price step shown above. It does not prove that the receipt itself is
           genuine, or who received the money. The receipt photo is never stored; only its hash is on chain.
         </p>
       </section>

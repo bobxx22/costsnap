@@ -1,0 +1,146 @@
+# CostSnap
+
+**Snap the receipt. Lock the rate. Prove the spend.**
+
+You paid for the team dinner, the hotel or the hardware in USDC or SOL, and now you have to report what it cost in the
+currency on the receipt. CostSnap is an Android app that ties the paper receipt to the exact Solana payment, prices that
+payment at the market rate of that minute with CoinGecko data, and lets you sign a proof anyone can check from a link.
+
+For DAO contributors and freelancers who pay in crypto and get reimbursed or audited in fiat.
+
+| Home | Match | Result |
+| --- | --- | --- |
+| ![Home](docs/home.png) | ![Match](docs/match.png) | ![Result](docs/result.png) |
+
+> Built for the Long Tail hackathon (CoinGecko x Superteam), Seeker Mobile track. Native Android, from the official
+> Solana Mobile template; the wallet connects and signs through Mobile Wallet Adapter (Seeker Connect).
+
+## What it does
+
+1. **Connect** your wallet (Seed Vault on a Seeker, or Phantom, Solflare and other Mobile Wallet Adapter wallets).
+2. **Snap** the receipt, or pick a photo or PDF. The file stays on the phone; only its SHA-256 is used later.
+3. **Read**: the server reads the date, time, total, currency and merchant. You correct anything before going on.
+4. **Match**: the server finds the outgoing payments of your wallet around the receipt time (USDC, USDT, SOL), values
+   each one in the receipt currency at the rate of its minute and ranks them. The best one is preselected only when it is
+   clearly the best; otherwise you choose.
+5. **Result**: one big number in the receipt currency, the rate with its real data step (1-minute, 5-minute, hourly), the
+   payment with a link to the explorer, and what you would have booked with the day's average or today's rate.
+6. **Sign**: your wallet signs a short readable statement. The server writes it to Solana mainnet and pays the fee, so an
+   empty wallet works. You get a link: anyone can open it, see the proof checked live, and drop the receipt file to
+   confirm it is the same file.
+
+**Try it without a payment of your own:** "Try with a sample receipt" on the home screen opens a receipt made for the
+demo (marked SAMPLE) whose total belongs to a real public mainnet USDC payment, a withdrawal from an exchange hot
+wallet. The search, the rate and the proof run on live data; the proof says it is a sample. Because that wallet sends
+hundreds of payments an hour, the sample searches only its USDC payments from 10 minutes before to 20 minutes after the
+receipt time.
+
+## How Coingecko API is used
+
+CoinGecko data is the core of the result: which payment it was and what it was worth.
+
+| What | Endpoint | Why |
+| --- | --- | --- |
+| Your outgoing USDC and USDT payments near the receipt time | `GET /onchain/networks/solana/wallets/{address}/transfers` (`direction=out`, `token`, `from`/`to`) | Candidates for the receipt |
+| Price of SOL at the payment minute | `GET /onchain/networks/solana/pools/{Orca SOL/USDC}/ohlcv/minute` | 1-minute candles, available far back |
+| Price of USDC/USDT, and USD in the receipt currency | `GET /coins/{id}/market_chart/range?vs_currency={usd,uah,eur,…}` | CoinGecko's own fiat conversion at the nearest data point |
+| "If booked at" comparisons | `market_chart/range` over the receipt's local day, `GET /simple/price` | Day average and today's value |
+| Supported receipt currencies | `GET /simple/supported_vs_currencies` | Refuse what cannot be priced |
+
+The data step is never overstated. `market_chart/range` returns 5-minute points only for the last 24 hours and hourly
+points beyond, so a USDC payment from last week is priced "Hourly"; SOL is priced from 1-minute pool candles. The step
+is shown next to every rate, and written into the proof. CoinGecko's USD-to-fiat rate itself changes a few times a day,
+which the proof page states.
+
+The result and proof screens say "Price data by CoinGecko"; the proof page and the website link "Data provided by
+CoinGecko" and, for pool candles, "On-chain data provided by GeckoTerminal". The API key lives only on the server.
+
+## How Solana is used
+
+- **Wallet**: Mobile Wallet Adapter through Seeker Connect (the official template's wallet layer), on mainnet. The app
+  asks the wallet for two things only: connect, and sign a message. It never asks to send a transaction, so nothing can
+  be spent from the wallet.
+- **Payments**: USDC and USDT transfers come from CoinGecko (above). Native SOL transfers come from Solana RPC
+  (Helius `getTransfersByAddress`): CoinGecko's wallet transfers return only part of native SOL movements (we measured
+  117 of 174 on an active wallet), so SOL is searched on RPC directly.
+- **The proof**: the wallet signs a plain-text statement (receipt SHA-256, payment signature, amount, rate, data step,
+  value, time). The server writes one mainnet transaction, paid by its own fee key, with the statement as a memo and an
+  Ed25519 signature check of that exact text by the wallet. Solana refuses the transaction unless the wallet really
+  signed it, so the proof on chain is the wallet's own statement; the wallet's address is part of the transaction, so the
+  proof also shows in its history. A proof costs the server about 0.00001 SOL.
+- **The proof page** (`/p/<signature>`) reads the transaction from Solana and checks it on its own: the signature over
+  the memo bytes, and the payment it names (it exists, it succeeded, the payer signed it, same time, same amount). A
+  receipt file dropped on the page is hashed in the browser and compared with the hash on chain.
+
+## Install
+
+- **APK**: download `costsnap.apk` from the latest GitHub release, open it on an Android phone (allow installing apps
+  from the browser or file manager when asked), connect a wallet, and press "Try with a sample receipt".
+- An emulator works too, with the Mobile Wallet Adapter test wallet (fakewallet) installed.
+
+### Build from source
+
+Requirements: Node 20+, JDK 17, the Android SDK (platform 36, build-tools 37, NDK 27.1.12297006, CMake 3.22.1).
+
+```bash
+cd mobile
+npm install
+npm run typecheck && npm run lint:check && npm test
+EXPO_PUBLIC_API_URL=https://<your server> npm run apk -- --archs=arm64-v8a   # dist/costsnap.apk
+```
+
+`npm run apk` runs `expo prebuild` and Gradle. A release keystore is read from `~/.config/costsnap/keystore.properties`
+when present; otherwise the APK is signed with the debug key.
+
+### Server
+
+```bash
+cd server
+npm install
+cp ../.env.example ../.env   # fill in the keys
+npm run dev                  # http://localhost:3000
+npm test
+```
+
+Deploy `server/` to Vercel and set the variables from [`.env.example`](.env.example) in the project settings:
+`COINGECKO_API_KEY`, `HELIUS_API_KEY`, `CLAUDE_API_KEY`, `SOLANA_SPONSOR_SECRET` (the fee key; make one with
+`node scripts/new-sponsor.mjs <file>` and send it a little SOL), and optionally `SUPABASE_URL` and
+`SUPABASE_SERVICE_ROLE_KEY` for shared limits.
+
+## How well it works
+
+- **Matching** is tested on the cases that break naive matchers: a card or network fee included in the paid amount, two
+  payments of a similar amount minutes apart (nothing is preselected; you choose), a receipt in another currency than the
+  payment (EUR receipt paid in USDC, UAH receipt paid in SOL), and the receipt's time zone (the same wall-clock time in
+  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 169 server tests.
+- **The judge path** runs end to end on an Android emulator with the Mobile Wallet Adapter test wallet: sample, connect,
+  match, sign, proof (`mobile/e2e/sample-path.sh`, 11 checks).
+- **Reading** was checked on made-up SAMPLE receipts (a PDF and a photo-like PNG): right date, time, total, currency and
+  merchant, about 3 seconds and $0.0005 per receipt. Real phone photos of paper receipts are not measured yet.
+
+## Privacy and limits
+
+- The receipt photo never leaves the phone except as a downscaled copy sent once for reading; the server does not store
+  it or log it. Only the SHA-256 goes on chain. The merchant name is not written on chain.
+- The receipt is read by Claude (`claude-haiku-5-5`, Anthropic). Only the date, time, total, currency and merchant are
+  extracted; buyer names and card numbers are not.
+- A proof is public by design: it links your wallet to an amount and a date.
+- What a proof does not prove: that the receipt is genuine, or who received the money. It proves that the wallet's
+  holder made this statement about this file and this payment, and that the rate came from CoinGecko data.
+- Payments that leave nothing on chain per purchase (custodial or prepaid cards) cannot be matched.
+- Requests are limited per device, and reading has a daily spending cap.
+
+## What was built when
+
+- The first commit is the untouched official template (`npx solana-mobile@latest create`, `expo-kit-minimal`).
+- Everything else was built during the hackathon, from 12 December 2026.
+- Reused from the same author's earlier projects, with changes: the APK build script and release signing plugin (Vouch),
+  the CoinGecko client patterns, cache and receipt-reading approach (Wickcheck).
+
+## Repository
+
+| Path | What |
+| --- | --- |
+| `mobile/` | The Android app (Expo SDK 58, React Native 0.88). `src/design` holds the screens and theme. |
+| `server/` | Next.js server for Vercel: `/api/read`, `/api/match`, `/api/attest`, the proof page `/p/<signature>`. |
+| `research/stage0/` | The probes behind the design decisions (what the APIs really return). |

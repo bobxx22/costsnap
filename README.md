@@ -121,7 +121,7 @@ the Supabase SQL editor first).
 - **Matching** is tested on the cases that break naive matchers: a card or network fee included in the paid amount, two
   payments of a similar amount minutes apart (nothing is preselected; you choose), a receipt in another currency than the
   payment (EUR receipt paid in USDC, UAH receipt paid in SOL), and the receipt's time zone (the same wall-clock time in
-  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 190 server tests.
+  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 201 server tests.
 - **The judge path** runs end to end on an Android emulator with the Mobile Wallet Adapter test wallet: sample, connect,
   match, sign, proof (`mobile/e2e/sample-path.sh`, 11 checks).
 - **Reading** was checked on made-up SAMPLE receipts (a PDF and a photo-like PNG): right date, time, total, currency and

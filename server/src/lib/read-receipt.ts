@@ -1,10 +1,11 @@
 /**
  * Reading a receipt: date, time, total, currency and merchant, nothing else.
  *
- * The file goes once to the reading service set below and is never stored or logged, and neither are the
- * fields that come back. The service only transcribes. This module then checks each value against the text
- * the service copied from the receipt and marks anything doubtful as unsure, so the review screen asks the
- * user instead of letting a guess through. A value that is not printed stays empty for the user to fill in.
+ * The file goes once to the reading service set below (a PDF twice: its length is counted first) and is never
+ * stored or logged, and neither are the fields that come back. The service only transcribes. This module then
+ * checks each value against the text the service copied from the receipt and marks anything doubtful as unsure,
+ * so the review screen asks the user instead of letting a guess through. A value that is not printed stays
+ * empty for the user to fill in.
  */
 
 import Anthropic from "@anthropic-ai/sdk";
@@ -37,16 +38,26 @@ export const MAX_FILE_BYTES = 4.5 * 1024 * 1024;
 export const MAX_BASE64_CHARS = Math.ceil(MAX_FILE_BYTES / 3) * 4;
 /** A receipt is a page or two; longer PDFs are slow and costly to read. */
 export const MAX_PDF_PAGES = 10;
+/**
+ * Most input tokens a PDF reading may take, by the service's own count of the whole request (instructions
+ * included). A receipt page or two stays far below it.
+ */
+export const MAX_PDF_INPUT_TOKENS = 20_000;
+/** Largest PDF still read when its tokens could not be counted. */
+export const MAX_UNCOUNTED_PDF_BYTES = 1.5 * 1024 * 1024;
 
 /** Room for the answer, and for the service working through a hard photo before it answers. */
 const MAX_ANSWER_TOKENS = 3000;
-/** One deadline for the whole call, retries included; the route itself stops at 30 s. */
+/** One deadline for the whole call, the count and retries included; the route itself stops at 30 s. */
 const READ_TIMEOUT_MS = 25_000;
 /**
- * What a call cut off by the deadline may still cost: a long PDF in and a full answer out. Counted so the
- * daily budget never undercounts.
+ * What a call cut off by the deadline may still cost: as much input as a counted PDF may bring (a photo brings
+ * far less) and a full answer out. Counted so the daily budget never undercounts.
  */
-const CUT_OFF_COST_USD = (20_000 * 0.1 + MAX_ANSWER_TOKENS * 0.5) / 1e6;
+export const CUT_OFF_COST_USD = (() => {
+  const p = MAX_PDF_INPUT_TOKENS > READING_PRICES.longInputOverTokens ? READING_PRICES.longInput : READING_PRICES.standard;
+  return (MAX_PDF_INPUT_TOKENS * p.input + MAX_ANSWER_TOKENS * p.output) / 1e6;
+})();
 
 export type ReceiptMediaType = "image/jpeg" | "image/png" | "image/webp" | "application/pdf";
 
@@ -161,13 +172,46 @@ export function sniffFile(bytes: Uint8Array): ReceiptMediaType | null {
   return null;
 }
 
-/** Page objects visible in the file; 0 when they sit in compressed streams and cannot be counted. */
+/**
+ * The file as text, with each "#xx" escape spelled out: "/P#61ge" is the name /Page and "/Encr#79pt" is
+ * /Encrypt, which checks on the raw bytes would miss. Escapes outside names are spelled out too; that can only
+ * add a match to the checks below, never hide one. One pass over the bytes, so a file packed with escapes takes
+ * no longer than any other.
+ */
+function pdfText(bytes: Uint8Array): string {
+  const out = Buffer.allocUnsafe(bytes.length);
+  let length = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const high = bytes[i] === 0x23 ? hexDigit(bytes[i + 1]) : -1;
+    const low = high >= 0 ? hexDigit(bytes[i + 2]) : -1;
+    if (low >= 0) {
+      out[length++] = high * 16 + low;
+      i += 2;
+    } else {
+      out[length++] = bytes[i]!;
+    }
+  }
+  return out.toString("latin1", 0, length);
+}
+
+/** The value of an ASCII hex digit, or -1. */
+function hexDigit(byte: number | undefined): number {
+  if (byte === undefined) return -1;
+  if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+  const lower = byte | 0x20;
+  return lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : -1;
+}
+
+/**
+ * Page objects visible in the file; 0 when they sit in compressed streams and cannot be counted. Only a first,
+ * cheap check: readReceipt has the service count a PDF's tokens before reading it.
+ */
 export function pdfPageCount(bytes: Uint8Array): number {
-  return Buffer.from(bytes).toString("latin1").match(/\/Type\s*\/Page(?![A-Za-z])/g)?.length ?? 0;
+  return pdfText(bytes).match(/\/Type[\s\0]*\/Page(?![A-Za-z])/g)?.length ?? 0;
 }
 
 function pdfIsEncrypted(bytes: Uint8Array): boolean {
-  return /\/Encrypt\s*(?:\d+\s+\d+\s+R|<<)/.test(Buffer.from(bytes).toString("latin1"));
+  return /\/Encrypt[\s\0]*(?:\d+[\s\0]+\d+[\s\0]+R|<<)/.test(pdfText(bytes));
 }
 
 export function isTimeZone(value: string): boolean {
@@ -209,6 +253,8 @@ export function prepareReceiptFile(input: ReadRequest): PreparedFile {
 /* ---------- What the service is asked for ---------- */
 
 const UNSURE_KEYS = ["date", "time", "total", "currency", "merchant"] as const;
+/** Longest merchant answer accepted; a longer one is a bad answer. */
+const MAX_MERCHANT_ANSWER_CHARS = 300;
 
 /**
  * The answer's shape. Nothing is nullable (the format allows only a few nullable fields): a value that is not
@@ -224,7 +270,7 @@ export const ReceiptAnswer = z.object({
   total_as_printed: z.string(),
   currency: z.string().describe('ISO 4217 code, e.g. "UAH", or ""'),
   currency_as_printed: z.string(),
-  merchant: z.string(),
+  merchant: z.string().max(MAX_MERCHANT_ANSWER_CHARS),
   unsure: z.array(z.enum(UNSURE_KEYS)),
 });
 export type ReceiptAnswer = z.infer<typeof ReceiptAnswer>;
@@ -249,6 +295,11 @@ Copy only what is printed. Never guess, never fill a value from general knowledg
 export interface ReaderClient {
   messages: {
     create(body: Anthropic.MessageCreateParamsNonStreaming, options?: Anthropic.RequestOptions): PromiseLike<Anthropic.Message>;
+    /** Counts a request's input tokens without running it. Without it, a PDF is checked as when the count fails. */
+    countTokens?(
+      body: Anthropic.MessageCountTokensParams,
+      options?: Anthropic.RequestOptions,
+    ): PromiseLike<Anthropic.MessageTokensCount>;
   };
 }
 
@@ -280,19 +331,23 @@ export async function readReceipt(input: ReadRequest, deps: ReadDeps): Promise<R
     file.mediaType === "application/pdf"
       ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: file.base64 } }
       : { type: "image", source: { type: "base64", media_type: file.mediaType, data: file.base64 } };
+  const request: Anthropic.MessageCreateParamsNonStreaming = {
+    model: READING_SERVICE,
+    max_tokens: MAX_ANSWER_TOKENS,
+    system: READING_INSTRUCTIONS,
+    output_config: { effort: "low", format: ANSWER_FORMAT },
+    messages: [{ role: "user", content: [fileBlock, { type: "text", text: "Transcribe this receipt into the fields." }] }],
+  };
+  const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
+
+  if (file.mediaType === "application/pdf") {
+    const tooLong = await checkPdfLength(deps.client, request, file.bytes, signal);
+    if (tooLong) return tooLong;
+  }
 
   let response: Anthropic.Message;
   try {
-    response = await deps.client.messages.create(
-      {
-        model: READING_SERVICE,
-        max_tokens: MAX_ANSWER_TOKENS,
-        system: READING_INSTRUCTIONS,
-        output_config: { effort: "low", format: ANSWER_FORMAT },
-        messages: [{ role: "user", content: [fileBlock, { type: "text", text: "Transcribe this receipt into the fields." }] }],
-      },
-      { signal: AbortSignal.timeout(READ_TIMEOUT_MS) },
-    );
+    response = await deps.client.messages.create(request, { signal });
   } catch (err) {
     return serviceFailure(err);
   }
@@ -317,11 +372,53 @@ export async function readReceipt(input: ReadRequest, deps: ReadDeps): Promise<R
   return { ok: true, fields: checked.fields, costUsd };
 }
 
+const PDF_TOO_LONG = "This PDF is too long: send the receipt page only, or a photo.";
+
+/**
+ * Refuses a PDF whose reading would take more than MAX_PDF_INPUT_TOKENS. pdfPageCount cannot see pages kept in
+ * compressed streams, so the service first counts the exact request it would read (counting is free). If the
+ * count fails, only a PDF up to MAX_UNCOUNTED_PDF_BYTES whose pages are all in sight goes on; one with pages
+ * hidden in compressed object streams waits until counting works again. A count cut off by a deadline ends the
+ * reading too: little time would be left to read, and a cut-off reading of an uncounted PDF could cost more than
+ * CUT_OFF_COST_USD records.
+ */
+async function checkPdfLength(
+  client: ReaderClient,
+  request: Anthropic.MessageCreateParamsNonStreaming,
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): Promise<ReadFailed | null> {
+  let tokens: number | null = null;
+  try {
+    const { model, system, output_config, messages } = request;
+    // No retry: a count that fails falls back to the size rule at once.
+    const counted = await client.messages.countTokens?.({ model, system, output_config, messages }, { signal, maxRetries: 0 });
+    if (counted && Number.isFinite(counted.input_tokens)) tokens = counted.input_tokens;
+  } catch (err) {
+    if (cutOff(err)) return failure("network");
+  }
+  if (tokens !== null) return tokens > MAX_PDF_INPUT_TOKENS ? failure("unsupported_file", 0, PDF_TOO_LONG) : null;
+  if (bytes.length > MAX_UNCOUNTED_PDF_BYTES) return failure("unsupported_file", 0, PDF_TOO_LONG);
+  return pdfPagesHidden(bytes) ? failure("network") : null;
+}
+
+/** Whether some pages may sit where pdfPageCount cannot see them: none in sight, or compressed object streams. */
+function pdfPagesHidden(bytes: Uint8Array): boolean {
+  return pdfPageCount(bytes) === 0 || /\/ObjStm(?![A-Za-z])/.test(pdfText(bytes));
+}
+
+/** Our own deadline, or a try the client timed out. */
+function cutOff(err: unknown): boolean {
+  return (
+    err instanceof Anthropic.APIUserAbortError ||
+    err instanceof Anthropic.APIConnectionTimeoutError ||
+    (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"))
+  );
+}
+
 function serviceFailure(err: unknown): ReadResult {
   // Our own deadline or a timed-out try: the service may still bill the work it did.
-  if (err instanceof Anthropic.APIUserAbortError || err instanceof Anthropic.APIConnectionTimeoutError) {
-    return failure("network", CUT_OFF_COST_USD);
-  }
+  if (cutOff(err)) return failure("network", CUT_OFF_COST_USD);
   if (err instanceof Anthropic.APIConnectionError) return failure("network");
   if (err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError) return failure("network");
   if (err instanceof Anthropic.APIError) {
@@ -335,9 +432,6 @@ function serviceFailure(err: unknown): ReadResult {
     }
     if (err.status === 408 || err.status === 409) return failure("network");
     return failure("service_error");
-  }
-  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
-    return failure("network", CUT_OFF_COST_USD);
   }
   return failure("service_error");
 }
@@ -577,17 +671,27 @@ export function currencyFromMarker(text: string): string | "ambiguous" | null {
   return null;
 }
 
+/** How much of the merchant answer is read: well over the MAX_MERCHANT_CHARS kept, and quick to scan. */
+const MERCHANT_INPUT_CHARS = 200;
+
 /** The merchant name without card, account or phone numbers. */
 export function cleanMerchant(text: string): string | null {
-  const cleaned = text
+  const cleaned = cut(text, MERCHANT_INPUT_CHARS)
     .normalize("NFC")
     .replace(/\p{Cc}/gu, " ")
-    .replace(/(?:[*xX•·#]{2,}[\s-]*)+\d{2,4}(?!\d)/g, " ")
+    // A masked card number ("**** 1234", "XXXX-XXXX-XXXX-1234", "•••• 4242"). One flat run with no nested
+    // repeats, so a long run of "*", "X" or "#" cannot set off endless backtracking.
+    .replace(/[*xX•·#]{2}[*xX•·#\s-]*\d{2,4}(?!\d)/g, " ")
     .replace(/\d(?:[\s-]?\d){7,}/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^[\s,;:|/+-]+|[\s,;:|/+-]+$/g, "");
-  return cleaned ? cleaned.slice(0, MAX_MERCHANT_CHARS).trimEnd() : null;
+  return cleaned ? cut(cleaned, MAX_MERCHANT_CHARS).trimEnd() : null;
+}
+
+/** The first `max` UTF-16 units of the text, without the first half of a pair split at the end. */
+function cut(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "") : text;
 }
 
 /** Today's date in the time zone, YYYY-MM-DD. */

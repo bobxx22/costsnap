@@ -17,8 +17,9 @@ export default function Privacy() {
       <h2>What reaches our server, and for how long</h2>
       <ul>
         <li>
-          <b>Reading a receipt:</b> a downscaled copy of the photo (or the PDF) is sent once and passed to the Anthropic API
-          (model claude-haiku-5-5) to read the date, time, total, currency and merchant. The server does not store the file
+          <b>Reading a receipt:</b> a downscaled copy of the photo (or the PDF) is sent once to our server and passed to the
+          Anthropic API (model claude-haiku-5-5) to read the date, time, total, currency and merchant; a PDF&apos;s length is
+          counted there first, so a PDF passes twice. The server does not store the file
           or write it to logs. Buyer names and card numbers are not extracted.
         </li>
         <li>

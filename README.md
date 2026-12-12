@@ -109,7 +109,8 @@ npm test
 Deploy `server/` to Vercel and set the variables from [`.env.example`](.env.example) in the project settings:
 `COINGECKO_API_KEY`, `HELIUS_API_KEY`, `CLAUDE_API_KEY`, `SOLANA_SPONSOR_SECRET` (the fee key; make one with
 `node scripts/new-sponsor.mjs <file>` and send it a little SOL), and optionally `SUPABASE_URL` and
-`SUPABASE_SERVICE_ROLE_KEY` for shared limits.
+`SUPABASE_SERVICE_ROLE_KEY` for shared limits (run [`server/supabase/schema.sql`](server/supabase/schema.sql) once in
+the Supabase SQL editor first).
 
 ## How well it works
 
@@ -120,7 +121,7 @@ Deploy `server/` to Vercel and set the variables from [`.env.example`](.env.exam
 - **Matching** is tested on the cases that break naive matchers: a card or network fee included in the paid amount, two
   payments of a similar amount minutes apart (nothing is preselected; you choose), a receipt in another currency than the
   payment (EUR receipt paid in USDC, UAH receipt paid in SOL), and the receipt's time zone (the same wall-clock time in
-  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 169 server tests.
+  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 190 server tests.
 - **The judge path** runs end to end on an Android emulator with the Mobile Wallet Adapter test wallet: sample, connect,
   match, sign, proof (`mobile/e2e/sample-path.sh`, 11 checks).
 - **Reading** was checked on made-up SAMPLE receipts (a PDF and a photo-like PNG): right date, time, total, currency and
@@ -136,7 +137,10 @@ Deploy `server/` to Vercel and set the variables from [`.env.example`](.env.exam
 - What a proof does not prove: that the receipt is genuine, or who received the money. It proves that the wallet's
   holder made this statement about this file and this payment, and that the rate came from CoinGecko data.
 - Payments that leave nothing on chain per purchase (custodial or prepaid cards) cannot be matched.
-- Requests are limited per device, and reading has a daily spending cap.
+- Requests are limited per phone, per network and per wallet, with daily totals for payment searches and for proofs
+  (the sample has its own small quota), and reading has a daily spending cap. The day's proofs are also counted on
+  chain from the fee key's own transactions, so the cap holds on every server instance. The API refuses requests
+  from other sites' pages and anything not sent as JSON.
 
 ## What was built when
 

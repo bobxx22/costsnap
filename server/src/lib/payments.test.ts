@@ -7,6 +7,7 @@ import { findOutgoingPayments, uncovered, type PaymentsDeps } from "./payments";
 const WALLET = "Wa11etAddress1111111111111111111111111111111";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+const SKR = "SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3";
 const T0 = Date.parse("2026-12-10T19:00:00Z");
 const FROM = T0 / 1000;
 const TO = FROM + 6 * 3600;
@@ -62,7 +63,7 @@ function deps(
 }
 
 describe("outgoing payments", () => {
-  it("asks CoinGecko once per stablecoin and Helius for SOL, and returns payments oldest first", async () => {
+  it("asks CoinGecko once per SPL token and Helius for SOL, and returns payments oldest first", async () => {
     const { d, queries, solCalls } = deps(
       { [USDC]: [spl(USDC, "sigB", 30, 49.02)], [USDT]: [spl(USDT, "sigC", 45, 12.5)] },
       [sol("sigA", 10, 0.8)],
@@ -71,6 +72,7 @@ describe("outgoing payments", () => {
     expect(queries.map((q) => [q.token, q.direction, q.fromSec, q.toSec, q.wallet])).toEqual([
       [USDC, "out", FROM, TO, WALLET],
       [USDT, "out", FROM, TO, WALLET],
+      [SKR, "out", FROM, TO, WALLET],
     ]);
     expect(solCalls).toEqual([[WALLET, FROM, TO]]);
     expect(res.truncated).toBe(false);

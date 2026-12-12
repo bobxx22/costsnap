@@ -4,7 +4,7 @@
 
 import type { TokenRef } from "./contract";
 
-export type TokenSymbol = "USDC" | "USDT" | "SOL";
+export type TokenSymbol = "USDC" | "USDT" | "SOL" | "SKR";
 
 export interface SupportedToken {
   symbol: TokenSymbol;
@@ -41,10 +41,19 @@ export const SOL: SupportedToken = {
   minAmount: 0.001,
 };
 
-export const TOKENS: readonly SupportedToken[] = [USDC, USDT, SOL];
+/** SKR, the Seeker ecosystem token (CoinGecko id "seeker"). Priced from CoinGecko charts at their real step. */
+export const SKR: SupportedToken = {
+  symbol: "SKR",
+  mint: "SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3",
+  coingeckoId: "seeker",
+  decimals: 6,
+  minAmount: 10,
+};
+
+export const TOKENS: readonly SupportedToken[] = [USDC, USDT, SOL, SKR];
 
 /** SPL tokens, searched through CoinGecko wallet transfers. */
-export const SPL_TOKENS: readonly SupportedToken[] = [USDC, USDT];
+export const SPL_TOKENS: readonly SupportedToken[] = [USDC, USDT, SKR];
 
 /** Mint Helius uses for native SOL in getTransfersByAddress (not wrapped SOL, which ends in 2). */
 export const NATIVE_SOL_PSEUDO_MINT = "So11111111111111111111111111111111111111111";

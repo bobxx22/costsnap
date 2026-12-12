@@ -21,7 +21,8 @@ For DAO contributors and freelancers who pay in crypto and get reimbursed or aud
 2. **Snap** the receipt, or pick a photo or PDF. The file stays on the phone; only its SHA-256 is used later.
 3. **Read**: the server reads the date, time, total, currency and merchant. You correct anything before going on.
 4. **Match**: the server finds the outgoing payments of your wallet around the receipt time (USDC, USDT, SOL), values
-   each one in the receipt currency at the rate of its minute and ranks them. The best one is preselected only when it is
+   each one in the receipt currency at the rate of its minute and ranks them. SKR, the Seeker token, counts as a
+   payment too. The best one is preselected only when it is
    clearly the best; otherwise you choose.
 5. **Result**: one big number in the receipt currency, the rate with its real data step (1-minute, 5-minute, hourly), the
    payment with a link to the explorer, and what you would have booked with the day's average or today's rate.
@@ -41,9 +42,9 @@ CoinGecko data is the core of the result: which payment it was and what it was w
 
 | What | Endpoint | Why |
 | --- | --- | --- |
-| Your outgoing USDC and USDT payments near the receipt time | `GET /onchain/networks/solana/wallets/{address}/transfers` (`direction=out`, `token`, `from`/`to`) | Candidates for the receipt |
+| Your outgoing USDC, USDT and SKR payments near the receipt time | `GET /onchain/networks/solana/wallets/{address}/transfers` (`direction=out`, `token`, `from`/`to`) | Candidates for the receipt |
 | Price of SOL at the payment minute | `GET /onchain/networks/solana/pools/{Orca SOL/USDC}/ohlcv/minute` | 1-minute candles, available far back |
-| Price of USDC/USDT, and USD in the receipt currency | `GET /coins/{id}/market_chart/range?vs_currency={usd,uah,eur,…}` | CoinGecko's own fiat conversion at the nearest data point |
+| Price of USDC, USDT and SKR, and USD in the receipt currency | `GET /coins/{id}/market_chart/range?vs_currency={usd,uah,eur,…}` | CoinGecko's own fiat conversion at the nearest data point |
 | "If booked at" comparisons | `market_chart/range` over the receipt's local day, `GET /simple/price` | Day average and today's value |
 | Supported receipt currencies | `GET /simple/supported_vs_currencies` | Refuse what cannot be priced |
 
@@ -60,7 +61,7 @@ CoinGecko" and, for pool candles, "On-chain data provided by GeckoTerminal". The
 - **Wallet**: Mobile Wallet Adapter through Seeker Connect (the official template's wallet layer), on mainnet. The app
   asks the wallet for two things only: connect, and sign a message. It never asks to send a transaction, so nothing can
   be spent from the wallet.
-- **Payments**: USDC and USDT transfers come from CoinGecko (above). Native SOL transfers come from Solana RPC
+- **Payments**: USDC, USDT and SKR transfers come from CoinGecko (above). Native SOL transfers come from Solana RPC
   (Helius `getTransfersByAddress`): CoinGecko's wallet transfers return only part of native SOL movements (we measured
   117 of 174 on an active wallet), so SOL is searched on RPC directly.
 - **The proof**: the wallet signs a plain-text statement (receipt SHA-256, payment signature, amount, rate, data step,

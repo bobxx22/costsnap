@@ -35,7 +35,8 @@ module.exports = function withReleaseSigning(config) {
     // The release build type first: after the next step "release {" also appears in signingConfigs.
     const withBuildType = gradle.replace(
       /(buildTypes \{[\s\S]*?release \{[\s\S]*?)signingConfig signingConfigs\.debug/,
-      `$1signingConfig (${USE_RELEASE_KEY}) ? signingConfigs.release : signingConfigs.debug`,
+      // One argument in parentheses: Groovy would read `signingConfig (a) ? b : c` as a call with a boolean.
+      `$1signingConfig(${USE_RELEASE_KEY} ? signingConfigs.release : signingConfigs.debug)`,
     )
     const withConfig = withBuildType.replace(/(signingConfigs \{\s*debug \{[\s\S]*?\n {8}\}\n)/, `$1${RELEASE_CONFIG}`)
     if (withBuildType === gradle || withConfig === withBuildType) {

@@ -1,6 +1,6 @@
 // Copies server settings from an env file into the linked Vercel project without printing any value.
 //
-//   node scripts/push-env.mjs <env file> [--sponsor <sponsor key file>] [--env production]
+//   node scripts/push-env.mjs <env file> [--sponsor <sponsor key file>] [--env production] [--only A,B,C]
 //
 // Run in server/ after `npx vercel login` and `npx vercel link`. Each value goes to `vercel env add` on stdin.
 // Variables already set in Vercel are replaced.
@@ -38,7 +38,8 @@ const NAMES = [
 const vercel = (cliArgs, input) =>
   spawnSync("npx", ["vercel", ...cliArgs], { input, encoding: "utf8", shell: process.platform === "win32" });
 
-for (const name of NAMES) {
+const only = option("only")?.split(",").map((n) => n.trim()).filter(Boolean);
+for (const name of only ? NAMES.filter((n) => only.includes(n)) : NAMES) {
   const value = values[name]?.trim();
   if (!value) {
     console.log(`skip   ${name} (not in the file)`);

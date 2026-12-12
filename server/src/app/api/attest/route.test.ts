@@ -5,16 +5,27 @@ import { attestationText, isoSeconds, sealText, type AttestationFields } from "@
 
 const takeLimit = vi.fn();
 const writeAttestation = vi.fn();
-const sponsorTransactionsSince = vi.fn();
+const sponsorProofCandidates = vi.fn();
+const paidBySponsor = vi.fn();
+const settlePendingProof = vi.fn();
 
 vi.mock("@/lib/limits", async (importOriginal) => ({ ...(await importOriginal<object>()), takeLimit }));
 vi.mock("@/lib/attestation-tx", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   writeAttestation,
-  sponsorTransactionsSince,
+  sponsorProofCandidates,
+  paidBySponsor,
+  settlePendingProof,
 }));
 
 const { POST } = await import("./route");
+const { AttestationSendError } = await import("@/lib/attestation-tx");
+
+/** Proof-like transactions of today that mention the sponsor, as sponsorProofCandidates returns them. */
+function candidates(count: number, text = "CostSnap proof v1\nsomeone else's text") {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return Array.from({ length: count }, (_, i) => ({ signature: `Candidate${i}`, blockTimeSec: nowSec - i, text }));
+}
 
 /** A throwaway sponsor key in the JSON-array form the server accepts. */
 function newSponsorSecret(): string {
@@ -81,7 +92,8 @@ beforeEach(() => {
   vi.stubEnv("ATTEST_DAILY_LIMIT", "");
   vi.stubEnv("SAMPLE_ATTEST_DAILY_LIMIT", "");
   takeLimit.mockResolvedValue({ ok: true });
-  sponsorTransactionsSince.mockResolvedValue(0);
+  sponsorProofCandidates.mockResolvedValue([]);
+  paidBySponsor.mockResolvedValue(true);
   writeAttestation.mockImplementation(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     written++;
@@ -121,21 +133,96 @@ describe("POST /api/attest", () => {
   });
 
   it("stops once the sponsor has paid for the day's proofs on chain", async () => {
-    sponsorTransactionsSince.mockResolvedValue(450);
+    sponsorProofCandidates.mockResolvedValue(candidates(450));
     const res = await post(await signedBody());
     expect(res.status).toBe(429);
     expect((await res.json()).error.message).toMatch(/Today's limit of proofs/);
     expect(writeAttestation).not.toHaveBeenCalled();
-    // Counted from the start of the UTC day, up to both totals together.
-    const [, , sinceSec, atMost] = sponsorTransactionsSince.mock.calls[0]!;
-    expect(sinceSec % 86_400).toBe(0);
-    expect(atMost).toBe(450);
+    // Read back to the start of the UTC day at least, with room above both totals together (450).
+    const [, , sinceSec, atMost] = sponsorProofCandidates.mock.calls[0]!;
+    const nowSec = Math.floor(Date.now() / 1000);
+    expect(sinceSec).toBeLessThanOrEqual(nowSec - (nowSec % 86_400));
+    expect(atMost).toBeGreaterThan(450);
   });
 
-  it("writes when the count on chain cannot be read", async () => {
-    sponsorTransactionsSince.mockRejectedValue(new Error("rpc down"));
+  it("does not count transactions in the proof format that the sponsor did not pay for", async () => {
+    sponsorProofCandidates.mockResolvedValue(candidates(450));
+    paidBySponsor.mockResolvedValue(false);
     expect((await post(await signedBody())).status).toBe(200);
     expect(writeAttestation).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks who paid only when the candidates could fill the day", async () => {
+    sponsorProofCandidates.mockResolvedValue(candidates(449));
+    expect((await post(await signedBody())).status).toBe(200);
+    expect(paidBySponsor).not.toHaveBeenCalled();
+  });
+
+  it("returns the proof already on chain for the same text instead of writing it again", async () => {
+    const body = await signedBody();
+    sponsorProofCandidates.mockResolvedValue([...candidates(3), { signature: "AlreadyWritten1111", blockTimeSec: null, text: body.message }]);
+    const res = await post(body);
+    expect(res.status).toBe(200);
+    expect((await res.json()).signature).toBe("AlreadyWritten1111");
+    expect(writeAttestation).not.toHaveBeenCalled();
+    expect(paidBySponsor).toHaveBeenCalledWith(expect.anything(), "AlreadyWritten1111", expect.any(String));
+  });
+
+  it("writes again when the only copy of the text on chain was paid by someone else", async () => {
+    const body = await signedBody();
+    sponsorProofCandidates.mockResolvedValue([{ signature: "CopiedByOthers111", blockTimeSec: null, text: body.message }]);
+    paidBySponsor.mockResolvedValue(false);
+    const res = await post(body);
+    expect(res.status).toBe(200);
+    expect((await res.json()).signature).not.toBe("CopiedByOthers111");
+    expect(writeAttestation).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes when the proofs on chain cannot be read", async () => {
+    sponsorProofCandidates.mockRejectedValue(new Error("rpc down"));
+    expect((await post(await signedBody())).status).toBe(200);
+    expect(writeAttestation).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a send it stopped waiting for, waits for that transaction on a retry instead of sending another", async () => {
+    const body = await signedBody();
+    const pending = { signature: "PendingProof1111", lastValidBlockHeight: 1000n };
+    writeAttestation.mockRejectedValueOnce(new AttestationSendError("not confirmed in time", "unconfirmed", pending));
+    const first = await post(body);
+    expect(first.status).toBe(504);
+    expect((await first.json()).error).toMatchObject({ kind: "network", retryable: true });
+
+    // Still in flight: asked to wait again, nothing new is counted or sent.
+    settlePendingProof.mockRejectedValueOnce(new AttestationSendError("may still land", "unconfirmed", pending));
+    expect((await post(body)).status).toBe(504);
+    // Landed: that transaction is the proof.
+    settlePendingProof.mockResolvedValueOnce(pending.signature);
+    const third = await post(body);
+    expect(third.status).toBe(200);
+    expect((await third.json()).signature).toBe(pending.signature);
+    expect(writeAttestation).toHaveBeenCalledTimes(1);
+    expect(takeLimit).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends again once the earlier transaction can no longer land", async () => {
+    const body = await signedBody();
+    const pending = { signature: "PendingProof2222", lastValidBlockHeight: 1000n };
+    writeAttestation.mockRejectedValueOnce(new AttestationSendError("not confirmed in time", "unconfirmed", pending));
+    expect((await post(body)).status).toBe(504);
+    settlePendingProof.mockResolvedValueOnce(null);
+    const res = await post(body);
+    expect(res.status).toBe(200);
+    expect(writeAttestation).toHaveBeenCalledTimes(2);
+  });
+
+  it("pauses proofs, and says so in the log, when the sponsor cannot pay the fee", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    writeAttestation.mockRejectedValueOnce(new AttestationSendError('refused in simulation: "AccountNotFound"', "unfunded"));
+    const res = await post(await signedBody());
+    expect(res.status).toBe(503);
+    expect((await res.json()).error.message).toMatch(/paused/);
+    expect(logged).toHaveBeenCalledWith(expect.stringMatching(/sponsor key has too little SOL/));
+    logged.mockRestore();
   });
 
   it("answers 429 when a limit is reached and lets the same text through later", async () => {

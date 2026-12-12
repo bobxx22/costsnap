@@ -21,8 +21,9 @@ export default function Home() {
       </h1>
       <p className={styles.lead}>
         You paid for the team dinner in USDC or SOL and have to report it in the currency on the receipt. CostSnap ties
-        the paper receipt to the exact Solana payment, prices it at the market rate of that minute with CoinGecko data,
-        and lets you sign a proof anyone can check from a link.
+        the paper receipt to the exact Solana payment, prices it at the market rate nearest the payment with CoinGecko
+        data (1-minute for SOL, 5-minute or hourly for stablecoins), and lets you sign a proof anyone can check from a
+        link.
       </p>
 
       <ol className={styles.steps}>
@@ -33,7 +34,7 @@ export default function Home() {
           <b>Check</b> the date, time, total and currency it read.
         </li>
         <li>
-          <b>Match</b>: your wallet&apos;s payment around that time, valued at that minute&apos;s rate.
+          <b>Match</b>: your wallet&apos;s payment around that time, valued at the rate nearest it, with its real data step.
         </li>
         <li>
           <b>Sign</b>: your wallet signs a short statement; the proof is written to Solana mainnet, the fee is on us.

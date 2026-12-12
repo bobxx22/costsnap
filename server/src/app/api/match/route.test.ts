@@ -59,6 +59,21 @@ describe("POST /api/match", () => {
     expect(input).toEqual({ ...body, receipt: { ...body.receipt, currency: "UAH" } });
     expect(deps).toEqual({ fake: true });
     expect(typeof now).toBe("number");
+    // The sample's data has a cache of its own.
+    expect(defaultMatchDeps).toHaveBeenCalledWith({ sample: true });
+  });
+
+  it("stops searches of people's own receipts once the day's CoinGecko calls are used, but not the sample", async () => {
+    vi.stubEnv("COINGECKO_DAILY_CALLS", "1");
+    const { countCoinGeckoCall } = await import("@/lib/limits");
+    countCoinGeckoCall();
+    runMatch.mockResolvedValue({ ok: true, options: [], suggested: null });
+    const own = await post({ ...body, sample: undefined });
+    expect(own.status).toBe(429);
+    expect((await own.json()).error).toMatchObject({ kind: "limit", message: expect.stringMatching(/try the sample receipt/) });
+    expect(takeLimit).not.toHaveBeenCalled();
+    expect((await post(body)).status).toBe(200);
+    vi.unstubAllEnvs();
   });
 
   it("refuses bodies it does not understand without counting or matching", async () => {

@@ -189,6 +189,15 @@ function dailyBudgetUsd(): number {
   return numberEnv("AI_BUDGET_DAILY_USD", 3);
 }
 
+/**
+ * CoinGecko calls one server instance may make per UTC day before it stops starting searches of people's own
+ * receipts (COINGECKO_DAILY_CALLS, default 5000). A search of a busy wallet can take dozens of calls, so the
+ * number of searches alone does not bound what the plan's credits are spent on.
+ */
+function dailyCoinGeckoCalls(): number {
+  return numberEnv("COINGECKO_DAILY_CALLS", 5000);
+}
+
 /* ---------- Who is asking, as salted hashes ---------- */
 
 const DEVELOPMENT_SALT = "costsnap development salt, used only when SOLANA_SPONSOR_SECRET is not set";
@@ -258,6 +267,7 @@ const utcDayStart = (now: number) => now - (now % DAY);
 class MemoryCounters {
   private readonly hits = new Map<string, number[]>();
   private spend = { day: -1, usd: 0 };
+  private calls = { day: -1, count: 0 };
 
   /** Index of the first rule the request would break, or -1 after counting it. */
   take(kind: LimitKind | LocalLimitKind, subjects: Subjects, rules: LimitRule[], now: number): number {
@@ -294,6 +304,15 @@ class MemoryCounters {
   addSpend(usd: number, now: number): void {
     const day = utcDayStart(now);
     this.spend = { day, usd: (this.spend.day === day ? this.spend.usd : 0) + usd };
+  }
+
+  callsToday(now: number): number {
+    return this.calls.day === utcDayStart(now) ? this.calls.count : 0;
+  }
+
+  addCall(now: number): void {
+    const day = utcDayStart(now);
+    this.calls = { day, count: (this.calls.day === day ? this.calls.count : 0) + 1 };
   }
 
   private key(kind: LimitKind | LocalLimitKind, scope: LimitRule["scope"], subjects: Subjects): string | null {
@@ -418,6 +437,19 @@ export async function spendAvailable(now: number = Date.now()): Promise<boolean>
     }
   }
   return memory.spentToday(now) < budget;
+}
+
+/** Counts one CoinGecko call made by this instance, sample searches included. */
+export function countCoinGeckoCall(now: number = Date.now()): void {
+  memory.addCall(now);
+}
+
+/**
+ * Whether this instance may start another search of a person's own receipt today: its CoinGecko calls so far are
+ * below COINGECKO_DAILY_CALLS. Counted in this instance's memory only; the sample is never refused by it.
+ */
+export function coinGeckoCallsAvailable(now: number = Date.now()): boolean {
+  return memory.callsToday(now) < dailyCoinGeckoCalls();
 }
 
 /** Records dollars spent on reading a receipt. */

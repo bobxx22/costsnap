@@ -219,6 +219,28 @@ describe("daily reading budget", () => {
   });
 });
 
+describe("daily CoinGecko calls", () => {
+  it("stops new searches once this instance's calls reach COINGECKO_DAILY_CALLS, until the next UTC day", async () => {
+    vi.stubEnv("COINGECKO_DAILY_CALLS", "3");
+    const { coinGeckoCallsAvailable, countCoinGeckoCall } = await limits();
+    expect(coinGeckoCallsAvailable(T0)).toBe(true);
+    countCoinGeckoCall(T0);
+    countCoinGeckoCall(T0 + 1);
+    expect(coinGeckoCallsAvailable(T0 + 2)).toBe(true);
+    countCoinGeckoCall(T0 + 3);
+    expect(coinGeckoCallsAvailable(T0 + 4)).toBe(false);
+    expect(coinGeckoCallsAvailable(Date.parse("2026-12-13T00:00:00Z"))).toBe(true);
+  });
+
+  it("allows 5000 calls a day by default", async () => {
+    const { coinGeckoCallsAvailable, countCoinGeckoCall } = await limits();
+    for (let i = 0; i < 4999; i++) countCoinGeckoCall(T0);
+    expect(coinGeckoCallsAvailable(T0)).toBe(true);
+    countCoinGeckoCall(T0);
+    expect(coinGeckoCallsAvailable(T0)).toBe(false);
+  });
+});
+
 describe("shared counters in Supabase", () => {
   function supabase(reply: (name: string, args: Record<string, unknown>) => unknown) {
     vi.stubEnv("SUPABASE_URL", "https://example-project.supabase.co/");

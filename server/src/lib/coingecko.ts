@@ -73,6 +73,8 @@ export interface CoinGeckoOptions {
    * token: far more than a person sends in two days, and a bound on what one search can spend).
    */
   maxTransferPages?: number;
+  /** Called before every request that goes out (not for cache hits), e.g. to count calls against a daily budget. */
+  onRequest?: () => void;
 }
 
 export interface TransfersQuery {
@@ -91,6 +93,7 @@ export class CoinGeckoClient {
   private readonly clock: () => number;
   private readonly baseUrl: string;
   private readonly maxTransferPages: number;
+  private readonly onRequest: (() => void) | undefined;
 
   constructor(opts: CoinGeckoOptions) {
     this.apiKey = opts.apiKey;
@@ -99,6 +102,7 @@ export class CoinGeckoClient {
     this.clock = opts.clock ?? Date.now;
     this.baseUrl = (opts.baseUrl ?? COINGECKO_PRO_BASE).replace(/\/+$/, "");
     this.maxTransferPages = Math.max(1, opts.maxTransferPages ?? 3);
+    this.onRequest = opts.onRequest;
   }
 
   /** Latest second the API accepts as `to` (it refuses times in the future), with a little clock slack. */
@@ -266,6 +270,7 @@ export class CoinGeckoClient {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined) qs.set(k, String(v));
     const query = qs.toString();
+    this.onRequest?.();
     return fetchJson<unknown>(this.fetchFn, `${this.baseUrl}${path}${query ? `?${query}` : ""}`, {
       headers: { "x-cg-pro-api-key": this.apiKey },
       timeoutMs: 15_000,

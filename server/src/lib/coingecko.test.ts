@@ -10,7 +10,7 @@ const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
 type Handler = (url: URL) => { status?: number; body: unknown };
 
-function setup(handler: Handler, opts: { maxTransferPages?: number; now?: () => number } = {}) {
+function setup(handler: Handler, opts: { maxTransferPages?: number; now?: () => number; onRequest?: () => void } = {}) {
   const calls: { url: URL; headers: Record<string, string> }[] = [];
   const clock = opts.now ?? (() => NOW);
   const fetchFn = async (input: string, init?: RequestInit) => {
@@ -25,6 +25,7 @@ function setup(handler: Handler, opts: { maxTransferPages?: number; now?: () => 
     cache: new MemoryCache(clock),
     clock,
     maxTransferPages: opts.maxTransferPages,
+    onRequest: opts.onRequest,
   });
   return { client, calls };
 }
@@ -239,5 +240,16 @@ describe("prices", () => {
     now += 2000;
     await client.supportedVsCurrencies();
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("request counting", () => {
+  it("reports every request that goes out, and none for answers from the cache", async () => {
+    let requests = 0;
+    const { client, calls } = setup(() => ({ body: { "usd-coin": { usd: 1 } } }), { onRequest: () => requests++ });
+    await client.simplePrice(["usd-coin"], ["usd"]);
+    await client.simplePrice(["usd-coin"], ["usd"]);
+    expect(calls).toHaveLength(1);
+    expect(requests).toBe(1);
   });
 });

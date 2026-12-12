@@ -4,7 +4,8 @@
 
 You paid for the team dinner, the hotel or the hardware in USDC or SOL, and now you have to report what it cost in the
 currency on the receipt. CostSnap is an Android app that ties the paper receipt to the exact Solana payment, prices that
-payment at the market rate of that minute with CoinGecko data, and lets you sign a proof anyone can check from a link.
+payment at the market rate nearest the payment with CoinGecko data (1-minute for SOL, 5-minute or hourly for
+stablecoins, always labelled), and lets you sign a proof anyone can check from a link.
 
 For DAO contributors and freelancers who pay in crypto and get reimbursed or audited in fiat.
 
@@ -18,12 +19,13 @@ For DAO contributors and freelancers who pay in crypto and get reimbursed or aud
 ## What it does
 
 1. **Connect** your wallet (Seed Vault on a Seeker, or Phantom, Solflare and other Mobile Wallet Adapter wallets).
-2. **Snap** the receipt, or pick a photo or PDF. The file stays on the phone; only its SHA-256 is used later.
-3. **Read**: the server reads the date, time, total, currency and merchant. You correct anything before going on.
+2. **Snap** the receipt, or pick a photo or PDF. The file is kept on the phone; only its SHA-256 goes into the proof.
+3. **Read**: a downscaled copy goes to the server once, which reads the date, time, total, currency and merchant and
+   keeps nothing. You correct anything before going on.
 4. **Match**: the server finds the outgoing payments of your wallet around the receipt time (USDC, USDT, SOL), values
-   each one in the receipt currency at the rate of its minute and ranks them. SKR, the Seeker token, counts as a
-   payment too. The best one is preselected only when it is
-   clearly the best; otherwise you choose.
+   each one in the receipt currency at the market rate nearest its time and ranks them. SKR, the Seeker token, counts
+   as a payment too. The best one is preselected only when it is clearly the best; otherwise you choose. When some
+   payments near the receipt time could not be read or priced, nothing is called a strong match.
 5. **Result**: one big number in the receipt currency, the rate with its real data step (1-minute, 5-minute, hourly), the
    payment with a link to the explorer, and what you would have booked with the day's average or today's rate.
 6. **Sign**: your wallet signs a short readable statement. The server writes it to Solana mainnet and pays the fee, so an
@@ -34,7 +36,7 @@ For DAO contributors and freelancers who pay in crypto and get reimbursed or aud
 demo (marked SAMPLE) whose total belongs to a real public mainnet USDC payment, a withdrawal from an exchange hot
 wallet. The search, the rate and the proof run on live data; the proof says it is a sample. Because that wallet sends
 hundreds of payments an hour, the sample searches only its USDC payments from 10 minutes before to 20 minutes after the
-receipt time.
+receipt time, and its proof always names the sample receipt file.
 
 ## How Coingecko API is used
 
@@ -62,8 +64,9 @@ CoinGecko" and, for pool candles, "On-chain data provided by GeckoTerminal". The
   asks the wallet for two things only: connect, and sign a message. It never asks to send a transaction, so nothing can
   be spent from the wallet.
 - **Payments**: USDC, USDT and SKR transfers come from CoinGecko (above). Native SOL transfers come from Solana RPC
-  (Helius `getTransfersByAddress`): CoinGecko's wallet transfers return only part of native SOL movements (we measured
-  117 of 174 on an active wallet), so SOL is searched on RPC directly.
+  (Helius `getTransfersByAddress`): CoinGecko's wallet transfers return only part of native SOL movements (on an active
+  wallet over 50 minutes, 121 of the 172 that either source saw; Helius saw 168, missing only 4), so SOL is searched on
+  RPC directly.
 - **The proof**: the wallet signs a plain-text statement (receipt SHA-256, payment signature, amount, rate, data step,
   value, time). The server writes one mainnet transaction, paid by its own fee key, with the statement as a memo and an
   Ed25519 signature check of that exact text by the wallet. Solana refuses the transaction unless the wallet really
@@ -121,7 +124,7 @@ the Supabase SQL editor first).
 - **Matching** is tested on the cases that break naive matchers: a card or network fee included in the paid amount, two
   payments of a similar amount minutes apart (nothing is preselected; you choose), a receipt in another currency than the
   payment (EUR receipt paid in USDC, UAH receipt paid in SOL), and the receipt's time zone (the same wall-clock time in
-  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 201 server tests.
+  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 226 server tests.
 - **The judge path** runs end to end on an Android emulator with the Mobile Wallet Adapter test wallet: sample, connect,
   match, sign, proof (`mobile/e2e/sample-path.sh`, 11 checks).
 - **Reading** was checked on made-up SAMPLE receipts (a PDF and a photo-like PNG): right date, time, total, currency and
@@ -130,17 +133,21 @@ the Supabase SQL editor first).
 ## Privacy and limits
 
 - The receipt photo never leaves the phone except as a downscaled copy sent once for reading; the server does not store
-  it or log it. Only the SHA-256 goes on chain. The merchant name is not written on chain.
+  it or log it. Only the SHA-256 goes on chain. The merchant name is not written on chain. On the phone only the
+  receipt in hand is kept, and the app's data is not included in Android backups.
 - The receipt is read by Claude (`claude-haiku-5-5`, Anthropic). Only the date, time, total, currency and merchant are
   extracted; buyer names and card numbers are not.
-- A proof is public by design: it links your wallet to an amount and a date.
+- A proof is public by design and permanent: it links your wallet to the receipt's total, date, time and time zone,
+  the payment, the rate and the file's SHA-256.
 - What a proof does not prove: that the receipt is genuine, or who received the money. It proves that the wallet's
   holder made this statement about this file and this payment, and that the rate came from CoinGecko data.
 - Payments that leave nothing on chain per purchase (custodial or prepaid cards) cannot be matched.
 - Requests are limited per phone, per network and per wallet, with daily totals for payment searches and for proofs
-  (the sample has its own small quota), and reading has a daily spending cap. The day's proofs are also counted on
-  chain from the fee key's own transactions, so the cap holds on every server instance. The API refuses requests
-  from other sites' pages and anything not sent as JSON.
+  (the sample has its own small quota), and reading has a daily spending cap. Each server instance also stops
+  searches of people's own receipts once it has made its daily number of CoinGecko calls (the sample keeps working).
+  The day's proofs are also counted on chain from the transactions the fee key paid for, so that cap holds on every
+  server instance, and a text already on chain is never written twice. The API refuses requests from other sites'
+  pages and anything not sent as JSON.
 
 ## What was built when
 

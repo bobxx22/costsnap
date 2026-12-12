@@ -35,7 +35,7 @@ import {
   type Signature,
 } from "@solana/kit";
 import { getSetComputeUnitLimitInstruction, getSetComputeUnitPriceInstruction } from "@solana-program/compute-budget";
-import { parseAttestationText, type ParsedAttestation } from "./attestation";
+import { ATTESTATION_HEADER, parseAttestationText, type ParsedAttestation } from "./attestation";
 
 export const MEMO_V4 = address("Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH");
 export const MEMO_V2 = address("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
@@ -136,15 +136,30 @@ export interface WriteOptions {
   timeoutMs?: number;
 }
 
+/** A sent proof that was not confirmed yet when the server stopped waiting; it may still land until the height. */
+export interface PendingProof {
+  signature: string;
+  lastValidBlockHeight: bigint;
+}
+
+/**
+ * Why a proof was not written: refused by Solana; the sponsor cannot pay ("unfunded"); the blockhash ran out
+ * ("expired": the transaction can no longer land); or the server stopped waiting while it still could land
+ * ("unconfirmed", with the transaction in `pending`).
+ */
 export class AttestationSendError extends Error {
   constructor(
     message: string,
-    readonly kind: "refused" | "expired" | "network",
+    readonly kind: "refused" | "unfunded" | "expired" | "unconfirmed" | "network",
+    readonly pending?: PendingProof,
   ) {
     super(message);
     this.name = "AttestationSendError";
   }
 }
+
+/** Simulation errors that mean the fee payer has too little SOL (or no account at all). */
+const UNFUNDED = /AccountNotFound|InsufficientFundsForFee|InsufficientFundsForRent/;
 
 export async function buildAttestationTransaction(opts: Omit<WriteOptions, "rpc" | "timeoutMs"> & {
   latestBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
@@ -184,10 +199,11 @@ export async function writeAttestation(opts: WriteOptions): Promise<string> {
     .simulateTransaction(wire, { encoding: "base64", sigVerify: true, commitment: "confirmed" })
     .send();
   if (simulation.value.err) {
-    throw new AttestationSendError(`refused in simulation: ${JSON.stringify(simulation.value.err, bigintSafe)}`, "refused");
+    const reason = JSON.stringify(simulation.value.err, bigintSafe);
+    throw new AttestationSendError(`refused in simulation: ${reason}`, UNFUNDED.test(reason) ? "unfunded" : "refused");
   }
 
-  const deadline = Date.now() + (opts.timeoutMs ?? 45_000);
+  const deadline = Date.now() + (opts.timeoutMs ?? 48_000);
   let lastSend = 0;
   while (Date.now() < deadline) {
     if (Date.now() - lastSend > 4_000) {
@@ -204,21 +220,83 @@ export async function writeAttestation(opts: WriteOptions): Promise<string> {
       throw new AttestationSendError("the blockhash expired before the proof landed", "expired");
     }
   }
-  throw new AttestationSendError("not confirmed in time", "expired");
+  throw new AttestationSendError("not confirmed in time", "unconfirmed", {
+    signature,
+    lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+  });
+}
+
+/**
+ * What became of a proof sent earlier: its signature once confirmed, null once it can no longer land (failed, or
+ * its blockhash ran out), or AttestationSendError "unconfirmed" while it still may.
+ */
+export async function settlePendingProof(rpc: Rpc, pending: PendingProof): Promise<string | null> {
+  const { value } = await rpc.getSignatureStatuses([pending.signature as Signature]).send();
+  const status = value[0];
+  if (status?.err) return null;
+  if (status && (status.confirmationStatus === "confirmed" || status.confirmationStatus === "finalized")) return pending.signature;
+  const height = await rpc.getBlockHeight({ commitment: "confirmed" }).send();
+  if (height > pending.lastValidBlockHeight) return null;
+  throw new AttestationSendError("the earlier proof may still land", "unconfirmed", pending);
 }
 
 function bigintSafe(_key: string, value: unknown) {
   return typeof value === "bigint" ? Number(value) : value;
 }
 
+export interface ProofCandidate {
+  signature: string;
+  /** Block time, unix seconds; null when the node does not know it yet. */
+  blockTimeSec: number | null;
+  /** The memo text, exactly as written. */
+  text: string;
+}
+
 /**
- * Transactions the sponsor took part in since `sinceSec` (unix seconds), counting at most `atMost` (up to 1000):
- * the proofs it paid for, read from chain, so every server instance counts the same ones.
+ * The text of a transaction's single memo, from the "[byte length] text" form getSignaturesForAddress gives; null
+ * for no memo, several memos or anything else.
  */
-export async function sponsorTransactionsSince(rpc: Rpc, sponsor: Address, sinceSec: number, atMost: number): Promise<number> {
+export function memoText(memo: string | null | undefined): string | null {
+  if (!memo) return null;
+  const m = /^\[(\d+)\] ([\s\S]*)$/.exec(memo);
+  if (!m) return null;
+  return utf8.encode(m[2]!).length === Number(m[1]) ? m[2]! : null;
+}
+
+/**
+ * Successful transactions since `sinceSec` (unix seconds) that mention the sponsor and carry one memo in CostSnap's
+ * format, newest first, among the latest `atMost` (up to 1000) that mention it. Read from chain, so every server
+ * instance sees the same ones. Anyone can mention the sponsor and copy the format, so these are candidates:
+ * paidBySponsor tells which ones the sponsor paid for.
+ */
+export async function sponsorProofCandidates(rpc: Rpc, sponsor: Address, sinceSec: number, atMost: number): Promise<ProofCandidate[]> {
   const limit = Math.max(1, Math.min(1000, Math.floor(atMost)));
   const list = await rpc.getSignaturesForAddress(sponsor, { limit, commitment: "confirmed" }).send();
-  return list.filter((s) => s.blockTime === null || Number(s.blockTime) >= sinceSec).length;
+  const candidates: ProofCandidate[] = [];
+  for (const s of list) {
+    const blockTimeSec = s.blockTime === null ? null : Number(s.blockTime);
+    if ((blockTimeSec !== null && blockTimeSec < sinceSec) || s.err !== null) continue;
+    const text = memoText(s.memo);
+    if (text !== null && text.startsWith(`${ATTESTATION_HEADER}\n`)) candidates.push({ signature: s.signature, blockTimeSec, text });
+  }
+  return candidates;
+}
+
+/** Fee payers of transactions already looked up: a confirmed transaction never changes. */
+const feePayers = new Map<string, string | null>();
+
+/** Whether `sponsor` paid for the transaction (its fee payer) and it succeeded. */
+export async function paidBySponsor(rpc: Rpc, signature: string, sponsor: Address): Promise<boolean> {
+  if (!feePayers.has(signature)) {
+    const tx = (await rpc
+      .getTransaction(signature as Signature, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" })
+      .send()) as unknown as { meta: { err: unknown } | null; transaction: { message: { accountKeys: string[] } } } | null;
+    // Not found yet is not remembered: the node may only be behind.
+    if (!tx) return false;
+    if (feePayers.size >= 5000) feePayers.delete(feePayers.keys().next().value!);
+    feePayers.set(signature, tx.meta?.err ? null : (tx.transaction.message.accountKeys[0] ?? null));
+  }
+  return feePayers.get(signature) === sponsor;
 }
 
 export interface ReadAttestation {

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { MatchResponse } from "@/lib/api";
 import type { UiError } from "@/lib/contract";
 import { MissingConfigError } from "@/lib/env";
-import { clientKey, takeLimit } from "@/lib/limits";
+import { clientKey, coinGeckoCallsAvailable, takeLimit } from "@/lib/limits";
 import { defaultMatchDeps, runMatch, type MatchDeps } from "@/lib/match-service";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
 import { isValidTimeZone } from "@/lib/time";
@@ -51,6 +51,13 @@ const fail = (error: UiError, status: number) => NextResponse.json<MatchResponse
 
 const BAD_REQUEST: UiError = { kind: "unknown", message: "The request was not understood. Go back and try again.", retryable: false };
 
+/** The instance has used its CoinGecko calls for the day: worded like the daily total, which it stands beside. */
+const SEARCHES_PAUSED: UiError = {
+  kind: "limit",
+  message: "Today's limit of payment searches is reached. Try again after 00:00 UTC, or try the sample receipt.",
+  retryable: false,
+};
+
 export async function POST(req: Request) {
   if (fromAnotherSite(req)) {
     return fail({ kind: "unknown", message: "Payments can only be searched from the CostSnap app.", retryable: false }, 403);
@@ -65,16 +72,19 @@ export async function POST(req: Request) {
     return fail(BAD_REQUEST, 400);
   }
 
-  // The sample searches one fixed public payment; a search of a wallet counts against that wallet too.
-  const limit =
-    body.sample === true
-      ? await takeLimit("sample_match", clientKey(req.headers))
-      : await takeLimit("match", clientKey(req.headers, body.wallet));
+  // The sample searches one fixed public payment; a search of a wallet counts against that wallet too. Searches
+  // of people's own receipts stop for the day once this instance's CoinGecko calls reach the budget; the sample,
+  // which the cache answers, keeps working.
+  const sample = body.sample === true;
+  if (!sample && !coinGeckoCallsAvailable()) return fail(SEARCHES_PAUSED, 429);
+  const limit = sample
+    ? await takeLimit("sample_match", clientKey(req.headers))
+    : await takeLimit("match", clientKey(req.headers, body.wallet));
   if (!limit.ok) return fail(limit.error, 429);
 
   let deps: MatchDeps;
   try {
-    deps = defaultMatchDeps();
+    deps = defaultMatchDeps({ sample });
   } catch (err) {
     if (err instanceof MissingConfigError) {
       return fail({ kind: "unknown", message: "Matching is not available right now. Try again later.", retryable: true }, 503);

@@ -11,7 +11,9 @@ export default function Privacy() {
 
       <h2>What stays on your phone</h2>
       <p>
-        The receipt photo or PDF, a list of the proofs you signed, and a random install id. Deleting the app deletes them.
+        The photo or PDF of the receipt in hand (an earlier receipt&apos;s file is deleted when you start the next one), a
+        list of the proofs you signed, and a random install id. None of it is included in Android backups. Deleting the
+        app deletes them.
       </p>
 
       <h2>What reaches our server, and for how long</h2>

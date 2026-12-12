@@ -3,7 +3,8 @@
  * with the real step of the data point used. Never claims more precision than the data has.
  *
  * - SOL: the GeckoTerminal one-minute candle of the Orca SOL/USDC pool (the most liquid real pool): the
- *   close of the payment's minute, or of the nearest traded minute within 5 minutes. Without one, CoinGecko's
+ *   close of the payment's minute, or of the nearest traded minute within 5 minutes (then labelled by that
+ *   distance: two minutes or more away is 5-minute data, not 1-minute). Without one, CoinGecko's
  *   market chart of SOL. Token-level candles are not used: their "top pool" is often a fake-liquidity pool.
  * - USDC, USDT: CoinGecko's market chart, nearest point (5-minute points within the last 24 hours, hourly
  *   before that); the step is measured from the points themselves.
@@ -82,7 +83,9 @@ export async function rateAt(token: SupportedToken, atMs: number, currency: Fiat
         fiat: fx ? candle.close * fx.usdToFiat : candle.close,
         currency: code,
         at: iso(candle.timeSec * 1000),
-        granularity: "1m",
+        // The payment's own minute or the next one is 1-minute data; a quiet stretch that leaves the nearest
+        // traded minute farther away is labelled by that distance, as chart points are.
+        granularity: granularityOf(Math.max(MINUTE, Math.abs(candle.timeSec * 1000 + 30_000 - atMs))),
         source: POOL_SOURCE,
         fx: fx ? { usdToFiat: fx.usdToFiat, at: iso(fx.t), source: FX_SOURCE } : null,
       };
@@ -184,7 +187,9 @@ async function solCandle(atMs: number, now: number, deps: RateDeps) {
  * The chart window holding `atMs`: its six-hour UTC block while 5-minute points exist (the window must lie
  * within the last 24 hours), otherwise its UTC day; both with half an hour or two hours on each side.
  */
-export function chartWindow(atMs: number, now: number): { fromSec: number; toSec: number } {
+export function chartWindow(atMs: number, nowMs: number): { fromSec: number; toSec: number } {
+  // Whole minutes, so searches within the same minute ask for the same window and share it through the cache.
+  const now = Math.floor(nowMs / MINUTE) * MINUTE;
   const recentFrom = now - DAY + 10 * MINUTE;
   if (atMs - 30 * MINUTE >= recentFrom) {
     const block = Math.floor(atMs / RECENT_BLOCK) * RECENT_BLOCK;

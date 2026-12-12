@@ -1,7 +1,7 @@
 /**
  * How well a payment fits a receipt. Pure: no I/O, no clock.
  *
- * The amount decides and the time only ranks: a payment worth the receipt total at the rate of its minute
+ * The amount decides and the time only ranks: a payment worth the receipt total at the rate nearest its time
  * scores high wherever it falls in the search window, and one made minutes after the receipt scores a bit
  * higher than one made a day later. A payment is suggested only when it clearly stands out: a wrong link
  * between a receipt and a payment is worse than none, so close calls are left to the user.

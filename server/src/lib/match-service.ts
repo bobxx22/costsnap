@@ -1,17 +1,25 @@
 /**
  * POST /api/match without the HTTP part: find the wallet's outgoing payments around the receipt time,
- * price each at the market rate of its minute in the receipt currency, score them against the receipt,
+ * price each at the market rate nearest its time in the receipt currency, score them against the receipt,
  * and prepare for the best few the exact text the wallet would sign, sealed by this server.
  */
 
 import type { MatchOption, MatchResponse } from "./api";
-import { attestationText, isoSeconds, sealText } from "./attestation";
+import { attestationText, isoSeconds, roundFiat, sealText } from "./attestation";
 import { CoinGeckoClient } from "./coingecko";
 import type { RateQuote, ReceiptFields, UiError, Valuation } from "./contract";
 import { MissingConfigError, requireEnv } from "./env";
 import { HeliusRpcError, getOutgoingSolTransfers } from "./helius";
-import { HOUR, HttpError, sharedCache } from "./http";
-import { KEEP_MIN_SCORE, rankCandidates, scoreCeiling, scorePayment, type ScoredPayment } from "./match";
+import { HOUR, HttpError, MemoryCache, sharedCache } from "./http";
+import { countCoinGeckoCall } from "./limits";
+import {
+  KEEP_MIN_SCORE,
+  SUGGEST_MIN_SCORE,
+  rankCandidates,
+  scoreCeiling,
+  scorePayment,
+  type ScoredPayment,
+} from "./match";
 import { findOutgoingPayments, type PaymentsDeps } from "./payments";
 import { RateUnavailableError, checkCurrency, ifBookedAt, rateAt, type RateDeps } from "./rates";
 import { SAMPLE } from "./sample";
@@ -20,6 +28,13 @@ import { tokenFromRef } from "./tokens";
 
 /** Options returned at most. */
 export const MAX_OPTIONS = 5;
+
+/**
+ * When payments that could not be read or priced are all that stops a suggestion, no candidate is shown as a
+ * strong match: its score is held just below the suggestion threshold and it says why.
+ */
+export const INCOMPLETE_MAX_SCORE = Math.round(SUGGEST_MIN_SCORE * 100 - 1) / 100;
+export const INCOMPLETE_REASON = "Some payments near this time could not be checked, so this one is not certain";
 
 /** Search window around the receipt time: tills print late, people pay later, rarely earlier. */
 export const SEARCH_WINDOW = {
@@ -98,6 +113,8 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
   if (fromSec >= toSec) return { ok: true, options: [], suggested: null };
   const search = await findOutgoingPayments(payer, fromSec, toSec, deps, {
     priorityToSec: Math.floor(window.priorityToMs / 1000),
+    // The sample receipt was paid in one token: its busy payer's other tokens are not read.
+    tokens: sample ? [SAMPLE.token] : undefined,
   });
   if (search.payments.length === 0) return { ok: true, options: [], suggested: null };
 
@@ -130,7 +147,7 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
   const byPayment = new Map<string, { rate: RateQuote; value: number }>();
   const scored: ScoredPayment[] = [];
   for (const { payment, rate } of valued) {
-    const value = round2(payment.amount * rate.fiat);
+    const value = roundFiat(payment.amount * rate.fiat, receipt.currency);
     byPayment.set(key(payment), { rate, value });
     scored.push(scorePayment({ receipt, receiptAt, localDay: day, payment, value, granularity: rate.granularity }));
   }
@@ -143,10 +160,15 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
     if (!seen || s.score > seen.score) bestPerSignature.set(s.payment.signature, s);
   }
 
-  const { ranked, suggested } = rankCandidates(sampleCandidates([...bestPerSignature.values()], sample), receipt, {
-    unscoredCeiling: unscoredCeiling > 0 ? unscoredCeiling : undefined,
-  });
-  const kept = ranked.filter((c) => c.score >= KEEP_MIN_SCORE).slice(0, MAX_OPTIONS);
+  const candidates = sampleCandidates([...bestPerSignature.values()], sample);
+  const ceiling = unscoredCeiling > 0 ? unscoredCeiling : undefined;
+  const { ranked, suggested } = rankCandidates(candidates, receipt, { unscoredCeiling: ceiling });
+  // The real payment may be among those that could not be checked: then nothing is called a strong match.
+  const incomplete = suggested === null && ceiling !== undefined && rankCandidates(candidates, receipt).suggested !== null;
+  const shown = incomplete
+    ? ranked.map((c) => ({ ...c, score: Math.min(c.score, INCOMPLETE_MAX_SCORE), reasons: [...c.reasons, INCOMPLETE_REASON] }))
+    : ranked;
+  const kept = shown.filter((c) => c.score >= KEEP_MIN_SCORE).slice(0, MAX_OPTIONS);
 
   const issuedAt = isoSeconds(now);
   const options: MatchOption[] = await Promise.all(
@@ -158,12 +180,13 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
         payment: c.payment,
         rate,
         valueInReceiptCurrency: value,
-        gapToReceipt: round2(receipt.amount - value),
+        gapToReceipt: roundFiat(receipt.amount - value, receipt.currency),
         ifBookedAt: await ifBookedAt(token, c.payment.amount, receipt, now, deps),
       };
       const message = attestationText({
         signer: input.wallet,
-        receiptHash: input.receiptHash.toLowerCase(),
+        // A sample proof names the sample file, so the file check on its page vouches for that file only.
+        receiptHash: sample ? SAMPLE.receiptHash : input.receiptHash.toLowerCase(),
         receipt: {
           amount: receipt.amount,
           currency: receipt.currency,
@@ -240,12 +263,26 @@ export function searchWindow(
   };
 }
 
-/** Production dependencies: CoinGecko with the server-wide cache, Helius for native SOL. */
-export function defaultMatchDeps(): MatchDeps {
-  const coingecko = new CoinGeckoClient({ apiKey: requireEnv("COINGECKO_API_KEY"), cache: sharedCache });
+/**
+ * The sample's data, kept apart: it is the same past window every time, and searches of busy wallets must not
+ * push it out of the server-wide cache, or the judge path would spend credits again.
+ */
+const sampleCache = new MemoryCache(Date.now, 200);
+
+/**
+ * Production dependencies: CoinGecko with the server-wide cache (the sample's own cache for the sample), Helius
+ * for native SOL. Every CoinGecko call is counted against the instance's daily budget.
+ */
+export function defaultMatchDeps(opts: { sample?: boolean } = {}): MatchDeps {
+  const cache = opts.sample === true ? sampleCache : sharedCache;
+  const coingecko = new CoinGeckoClient({
+    apiKey: requireEnv("COINGECKO_API_KEY"),
+    cache,
+    onRequest: () => countCoinGeckoCall(),
+  });
   return {
     coingecko,
-    solTransfers: (wallet, fromSec, toSec) => getOutgoingSolTransfers(wallet, fromSec, toSec, { cache: sharedCache }),
+    solTransfers: (wallet, fromSec, toSec) => getOutgoingSolTransfers(wallet, fromSec, toSec, { cache }),
   };
 }
 
@@ -274,4 +311,3 @@ function describeError(err: unknown): string {
 }
 
 const key = (p: { signature: string; token: { symbol: string } }) => `${p.signature}:${p.token.symbol}`;
-const round2 = (n: number) => Math.round(n * 100) / 100;

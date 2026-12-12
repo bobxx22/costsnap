@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "CostSnap proof",
-  description: "A receipt tied to its Solana payment at the market rate of that minute, signed by the payer.",
+  description: "A receipt tied to its Solana payment at the market rate nearest the payment, signed by the wallet.",
   robots: { index: false },
 };
 

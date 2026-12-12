@@ -8,10 +8,13 @@ import {
   AttestationSendError,
   MEMO_V2,
   MEMO_V4,
+  paidBySponsor,
+  settlePendingProof,
   sponsorFromSecret,
-  sponsorTransactionsSince,
+  sponsorProofCandidates,
   verifyWalletSignature,
   writeAttestation,
+  type PendingProof,
 } from "@/lib/attestation-tx";
 import type { UiError } from "@/lib/contract";
 import { env, MissingConfigError, publicBaseUrl, requireEnv, solanaNetwork, solanaRpcUrl } from "@/lib/env";
@@ -45,30 +48,57 @@ class LimitReached extends Error {
 }
 
 type Rpc = ReturnType<typeof createSolanaRpc>;
+type Sponsor = Parameters<typeof sponsorProofCandidates>[1];
+
+/** Reads a few at a time when the fee payers of many candidates have to be checked. */
+const PAYER_READS_AT_ONCE = 20;
 
 /**
- * Whether the sponsor has paid for the day's proofs already, counted on chain so that every server instance
- * agrees and the limit holds without the database. A failed count lets the write go ahead: when Solana cannot
- * be reached, the write finds out itself.
+ * The sponsor's proofs on chain, which every server instance sees: whether this exact text is already written
+ * (a retry after a lost answer, or the same request on another instance), and whether the sponsor has paid for
+ * the day's proofs (proofsPerDay) already. Only transactions the sponsor paid for count: anyone can mention the
+ * sponsor or copy the memo format. Checking who paid takes one read per transaction, so it is done only for a
+ * copy of this text, and for the day's candidates when they alone would fill the day. A failed read lets the
+ * write go ahead: when Solana cannot be reached, the write finds out itself.
  */
-async function sponsorDayIsFull(rpc: Rpc, sponsor: Parameters<typeof sponsorTransactionsSince>[1]): Promise<boolean> {
+async function sponsorDay(rpc: Rpc, sponsor: Sponsor, text: string): Promise<{ existing: string | null; full: boolean }> {
   const cap = proofsPerDay();
-  if (cap > 1000) return false;
-  const now = Date.now();
-  const dayStartSec = Math.floor((now - (now % 86_400_000)) / 1000);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const dayStartSec = nowSec - (nowSec % 86_400);
+  // A text lives 30 minutes, so its copy may be from just before midnight.
+  const sinceSec = Math.min(dayStartSec, nowSec - Math.ceil(ATTESTATION_TTL_MS / 1000) - 300);
   try {
-    return (await sponsorTransactionsSince(rpc, sponsor, dayStartSec, cap)) >= cap;
+    const candidates = await sponsorProofCandidates(rpc, sponsor, sinceSec, Math.min(1000, cap + 100));
+    for (const c of candidates) {
+      if (c.text === text && (await paidBySponsor(rpc, c.signature, sponsor))) return { existing: c.signature, full: false };
+    }
+    if (cap > 1000) return { existing: null, full: false };
+    const today = candidates.filter((c) => c.blockTimeSec === null || c.blockTimeSec >= dayStartSec);
+    if (today.length < cap) return { existing: null, full: false };
+    let paid = 0;
+    for (let i = 0; i < today.length; i += PAYER_READS_AT_ONCE) {
+      const batch = today.slice(i, i + PAYER_READS_AT_ONCE);
+      const results = await Promise.all(batch.map((c) => paidBySponsor(rpc, c.signature, sponsor).catch(() => false)));
+      paid += results.filter(Boolean).length;
+      if (paid >= cap) return { existing: null, full: true };
+    }
+    return { existing: null, full: false };
   } catch {
-    return false;
+    return { existing: null, full: false };
   }
 }
 
 /**
  * Proofs being written or already written by this instance, by the hash of their text: a double tap or a retry
- * shares one transaction instead of paying for two. (Across instances, the 30-minute life of a text and the
- * per-wallet limit bound how often the same signed text can be written.)
+ * shares one transaction instead of paying for two. Across instances, sponsorDay finds a text already on chain.
  */
 const writes = new Map<string, Promise<string>>();
+
+/**
+ * Proofs this instance sent but stopped waiting for while they could still land, by the hash of their text. A
+ * retry of the same text waits for that transaction instead of sending a second one.
+ */
+const unconfirmed = new Map<string, PendingProof>();
 
 export async function POST(req: Request) {
   if (fromAnotherSite(req)) {
@@ -119,19 +149,40 @@ export async function POST(req: Request) {
     // Stored before its first await, so a second request with the same text waits for this write instead of
     // counting and paying for one of its own.
     write = (async () => {
+      const rpc = createSolanaRpc(solanaRpcUrl());
+      const pending = unconfirmed.get(key);
+      if (pending) {
+        // Throws "unconfirmed" again while the earlier transaction may still land.
+        const landed = await settlePendingProof(rpc, pending);
+        unconfirmed.delete(key);
+        if (landed) return landed;
+      }
       const limit = await takeLimit(parsed.sample ? "sample_attest" : "attest", clientKey(req.headers, body.wallet));
       if (!limit.ok) throw new LimitReached(limit.error);
-      const rpc = createSolanaRpc(solanaRpcUrl());
       const sponsor = await sponsorFromSecret(sponsorSecret);
-      if (await sponsorDayIsFull(rpc, sponsor.address)) throw new LimitReached(DAILY_CAP);
-      return writeAttestation({
-        rpc,
-        sponsor,
-        text: body.message,
-        signer: body.wallet,
-        signature: new Uint8Array(signature),
-        memoProgram: env("MEMO_PROGRAM") === "v2" ? MEMO_V2 : MEMO_V4,
-      });
+      const day = await sponsorDay(rpc, sponsor.address, body.message);
+      if (day.existing) return day.existing;
+      if (day.full) throw new LimitReached(DAILY_CAP);
+      try {
+        return await writeAttestation({
+          rpc,
+          sponsor,
+          text: body.message,
+          signer: body.wallet,
+          signature: new Uint8Array(signature),
+          memoProgram: env("MEMO_PROGRAM") === "v2" ? MEMO_V2 : MEMO_V4,
+        });
+      } catch (err) {
+        if (err instanceof AttestationSendError && err.kind === "unconfirmed" && err.pending) {
+          if (unconfirmed.size >= 1000) unconfirmed.delete(unconfirmed.keys().next().value!);
+          unconfirmed.set(key, err.pending);
+        }
+        if (err instanceof AttestationSendError && err.kind === "unfunded") {
+          // For the owner, in the server log: the sponsor key needs SOL. Nothing about the request.
+          console.error("Proofs: the sponsor key has too little SOL to pay fees");
+        }
+        throw err;
+      }
     })();
     writes.set(key, write);
     // A failed write may be retried; a confirmed one is remembered.
@@ -143,8 +194,14 @@ export async function POST(req: Request) {
     return ok(await write);
   } catch (err) {
     if (err instanceof LimitReached) return fail(err.error, 429);
+    if (err instanceof AttestationSendError && err.kind === "unconfirmed") {
+      return fail({ kind: "network", message: "Solana has not confirmed the proof yet. Try again in a minute.", retryable: true }, 504);
+    }
     if (err instanceof AttestationSendError && err.kind === "expired") {
       return fail({ kind: "network", message: "Solana did not confirm the proof in time. Try again.", retryable: true }, 504);
+    }
+    if (err instanceof AttestationSendError && err.kind === "unfunded") {
+      return fail({ kind: "unknown", message: "Proofs are paused right now. Try again later.", retryable: true }, 503);
     }
     if (err instanceof AttestationSendError) {
       return fail({ kind: "unknown", message: "Solana refused the proof. Try again in a minute.", retryable: true }, 502);

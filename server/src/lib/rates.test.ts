@@ -99,6 +99,17 @@ describe("SOL from the Orca pool's minute candles", () => {
     expect(q.fiat).toBe(q.usd);
   });
 
+  it("labels a traded minute farther away by its distance: 5m, not 1m", async () => {
+    const base = at("2026-12-10T19:55:00Z") / 1000;
+    // Quiet from 19:50 to 19:59: the nearest traded minute to 19:55:05 is 20:00, about 5 minutes away.
+    const empty = new Set(Array.from({ length: 10 }, (_, i) => base + (i - 5) * 60));
+    const { deps } = fakeMarket({ emptyMinutes: empty });
+    const q = await rateAt(SOL, at("2026-12-10T19:55:05Z"), "USD", NOW, deps);
+    expect(q.source).toBe(POOL_SOURCE);
+    expect(q.at).toBe("2026-12-10T20:00:00Z");
+    expect(q.granularity).toBe("5m");
+  });
+
   it("falls back to CoinGecko's SOL chart, labelled by its real step, when no minute within 5 has trades", async () => {
     const base = at("2026-12-10T19:55:00Z") / 1000;
     const empty = new Set(Array.from({ length: 13 }, (_, i) => base + (i - 6) * 60));
@@ -238,5 +249,8 @@ describe("granularity of a chart point", () => {
     // The window never starts more than a day back while it claims 5-minute data.
     const edge = chartWindow(NOW - DAY + 45 * MINUTE, NOW);
     expect(edge.fromSec * 1000).toBeGreaterThanOrEqual(NOW - DAY);
+    // Whole minutes: searches within the same minute ask for the same window and share it.
+    expect(chartWindow(NOW - 3 * HOUR, NOW + 17_000)).toEqual(chartWindow(NOW - 3 * HOUR, NOW + 59_000));
+    expect(chartWindow(NOW - 3 * HOUR, NOW + 59_000)).toEqual(recent);
   });
 });

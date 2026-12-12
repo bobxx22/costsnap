@@ -44,9 +44,28 @@ export interface AttestationFields {
   issuedAt: string;
 }
 
-/** Fixed decimals for money in the receipt currency. */
-export function formatFiat(value: number): string {
-  return value.toFixed(2);
+/**
+ * Decimals for money in a currency: two, or three for the currencies that print three (KWD, BHD, OMR, ...),
+ * so a receipt's total is written as printed. Currencies without minor units still get two.
+ */
+export function fiatDecimals(currency: string): number {
+  try {
+    const digits = new Intl.NumberFormat("en", { style: "currency", currency: currency.toUpperCase() }).resolvedOptions()
+      .maximumFractionDigits;
+    return typeof digits === "number" && digits > 2 ? Math.min(digits, 3) : 2;
+  } catch {
+    return 2;
+  }
+}
+
+/** Money in the receipt currency, with the currency's decimals. */
+export function formatFiat(value: number, currency: string): string {
+  return value.toFixed(fiatDecimals(currency));
+}
+
+/** Rounds money to the currency's decimals. */
+export function roundFiat(value: number, currency: string): number {
+  return Number(formatFiat(value, currency));
 }
 
 /** A token amount without float noise or exponent notation, up to 9 decimals. */
@@ -83,13 +102,13 @@ export function attestationText(f: AttestationFields): string {
     ATTESTATION_HEADER,
     `signer: ${f.signer}`,
     `receipt sha256: ${f.receiptHash.toLowerCase()}`,
-    `receipt total: ${formatFiat(f.receipt.amount)} ${cur} on ${f.receipt.date} ${f.receipt.time ?? "--:--"} ${f.receipt.timeZone}`,
+    `receipt total: ${formatFiat(f.receipt.amount, cur)} ${cur} on ${f.receipt.date} ${f.receipt.time ?? "--:--"} ${f.receipt.timeZone}`,
     `payment: ${f.payment.signature}`,
     `paid: ${formatToken(f.payment.amount)} ${f.payment.symbol} at ${isoSeconds(f.payment.time)}`,
     `rate: 1 ${f.payment.symbol} = ${formatPrice(f.rate.fiat)} ${cur} = ${formatPrice(f.rate.usd)} USD, ${f.rate.granularity} price at ${isoSeconds(f.rate.at)}, ${f.rate.source}`,
   ];
   if (f.fx) lines.push(`fx: 1 USD = ${formatPrice(f.fx.usdToFiat)} ${cur}, ${f.fx.source} at ${isoSeconds(f.fx.at)}`);
-  lines.push(`value: ${formatFiat(f.value)} ${cur}`);
+  lines.push(`value: ${formatFiat(f.value, cur)} ${cur}`);
   if (f.sample) lines.push(`sample: demo receipt; public payment by ${f.payment.payer}, not by the signer`);
   lines.push(`issued: ${isoSeconds(f.issuedAt)}`);
   if (lines.some((line) => /[\r\n]/.test(line))) throw new Error("Attestation: a field holds a line break");
@@ -129,13 +148,13 @@ export function parseAttestationText(text: string): ParsedAttestation | null {
   try {
     const signer = field("signer");
     const receiptHash = field("receipt sha256");
-    const total = /^(\d+\.\d{2}) ([A-Z]{3}) on (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}|--:--) (\S+)$/.exec(field("receipt total") ?? "");
+    const total = /^(\d+\.\d{2,3}) ([A-Z]{3}) on (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}|--:--) (\S+)$/.exec(field("receipt total") ?? "");
     const payment = field("payment");
     const paid = /^([\d.]+) (\S+) at (\S+)$/.exec(field("paid") ?? "");
     const rate = /^1 (\S+) = ([\d.]+) ([A-Z]{3}) = ([\d.]+) USD, (\S+) price at (\S+), (.+)$/.exec(field("rate") ?? "");
     const fxLine = field("fx");
     const fx = fxLine ? /^1 USD = ([\d.]+) ([A-Z]{3}), (.+) at (\S+)$/.exec(fxLine) : null;
-    const value = /^(\d+\.\d{2}) ([A-Z]{3})$/.exec(field("value") ?? "");
+    const value = /^(\d+\.\d{2,3}) ([A-Z]{3})$/.exec(field("value") ?? "");
     const sampleLine = field("sample");
     const sample = sampleLine ? /public payment by (\S+?),/.exec(sampleLine) : null;
     const issuedAt = field("issued");

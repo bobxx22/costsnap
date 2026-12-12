@@ -41,6 +41,8 @@ export interface PaymentSearchOptions {
    * its own instead of being lost.
    */
   priorityToSec?: number;
+  /** Tokens to read; all of them when absent. Native SOL is read only when SOL is listed. */
+  tokens?: readonly SupportedToken[];
 }
 
 interface Movement {
@@ -62,9 +64,11 @@ export async function findOutgoingPayments(
   const to = Math.floor(toSec);
   if (from >= to) return { payments: [], truncated: false, gaps: [] };
 
+  const wanted = (token: SupportedToken) => !opts.tokens || opts.tokens.some((t) => t.symbol === token.symbol);
+  const splTokens = SPL_TOKENS.filter(wanted);
   const [sol, ...spl] = await Promise.all([
-    deps.solTransfers(wallet, from, to),
-    ...SPL_TOKENS.map((token) => splTransfers(wallet, token, from, to, deps, opts.priorityToSec)),
+    wanted(SOL) ? deps.solTransfers(wallet, from, to) : Promise.resolve<SolTransfersResult>({ transfers: [], truncated: false, coveredToSec: to }),
+    ...splTokens.map((token) => splTransfers(wallet, token, from, to, deps, opts.priorityToSec)),
   ]);
 
   const movements: Movement[] = [];
@@ -72,7 +76,7 @@ export async function findOutgoingPayments(
     movements.push({ signature: t.signature, timeMs: t.timeMs, token: SOL, amount: t.amount, to: t.to });
   }
   for (const [i, result] of spl.entries()) {
-    const token = SPL_TOKENS[i]!;
+    const token = splTokens[i]!;
     for (const t of result.transfers) {
       if (t.direction !== "out" || t.tokenAddress !== token.mint || (t.from && t.from !== wallet)) continue;
       movements.push({ signature: t.signature, timeMs: t.timeMs, token, amount: t.amount, to: t.to });

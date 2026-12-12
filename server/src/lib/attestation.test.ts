@@ -2,6 +2,8 @@ import { generateKeyPairSigner, signBytes } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import {
   attestationText,
+  fiatDecimals,
+  formatFiat,
   formatPrice,
   formatToken,
   parseAttestationText,
@@ -99,6 +101,28 @@ describe("seal", () => {
     expect(sealMatches(text, token, "secret-b")).toBe(false);
     expect(sealMatches(text.replace("1840.91", "1940.91"), token, "secret-a")).toBe(false);
     expect(sealMatches(text, `${token}x`, "secret-a")).toBe(false);
+  });
+});
+
+describe("money in the receipt currency", () => {
+  it("has two decimals, or three where the currency prints three", () => {
+    expect(fiatDecimals("UAH")).toBe(2);
+    expect(fiatDecimals("usd")).toBe(2);
+    expect(fiatDecimals("KWD")).toBe(3);
+    expect(fiatDecimals("BHD")).toBe(3);
+    // No minor units still reads as before: 2215.00, not 2215.
+    expect(fiatDecimals("JPY")).toBe(2);
+    expect(fiatDecimals("XYZ")).toBe(2);
+    expect(formatFiat(12.345, "KWD")).toBe("12.345");
+    expect(formatFiat(2215, "UAH")).toBe("2215.00");
+  });
+
+  it("reads back a three-decimal total and value", () => {
+    const kwd = attestationText({ ...base, receipt: { ...base.receipt, amount: 12.345, currency: "kwd" }, value: 12.344, fx: null });
+    expect(kwd).toContain("receipt total: 12.345 KWD");
+    expect(parseAttestationText(kwd)).toMatchObject({ receiptTotal: { amount: 12.345, currency: "KWD" }, value: { amount: 12.344 } });
+    // Older two-decimal texts still read.
+    expect(parseAttestationText(attestationText(base))).not.toBeNull();
   });
 });
 

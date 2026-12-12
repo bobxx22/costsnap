@@ -5,7 +5,7 @@ import type { Candle, PricePoint, TransfersQuery, WalletTransfer } from "./coing
 import type { ReceiptFields } from "./contract";
 import type { SolTransfer } from "./helius";
 import { DAY, HOUR, HttpError, MINUTE } from "./http";
-import { MAX_OPTIONS, runMatch, searchWindow, type MatchDeps } from "./match-service";
+import { INCOMPLETE_MAX_SCORE, INCOMPLETE_REASON, MAX_OPTIONS, runMatch, searchWindow, type MatchDeps } from "./match-service";
 import { SAMPLE } from "./sample";
 
 // A made-up world: wallets, signatures, amounts and prices are invented for the tests.
@@ -15,7 +15,7 @@ const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 const SECRET = "test-sponsor-secret";
 const HASH = "ab".repeat(32);
-const FX: Record<string, number> = { usd: 1, uah: 45, eur: 0.9 };
+const FX: Record<string, number> = { usd: 1, uah: 45, eur: 0.9, kwd: 0.31 };
 const SOL_USD = 50;
 const STABLE_USD = 1;
 
@@ -139,7 +139,7 @@ describe("runMatch", () => {
   it("the sample: the bundled receipt against the public payer's payments in the short window, signed by the connected wallet", async () => {
     const at = Date.parse("2026-12-10T19:53:00Z");
     const t = (minutes: number) => new Date(at + minutes * MINUTE).toISOString();
-    const { deps, queries } = world({
+    const { deps, queries, solCalls } = world({
       usdc: [
         [SAMPLE.paymentSignature, "2026-12-10T19:55:45Z", 49.02],
         ["sigNextUsdc", t(1), 52.1],
@@ -154,6 +154,9 @@ describe("runMatch", () => {
       await runMatch({ wallet: WALLET, receipt: receipt({ amount: 1, currency: "EUR" }), receiptHash: HASH, sample: true }, deps, NOW),
     );
     expect(queries[0]).toMatchObject({ wallet: SAMPLE.payer, fromSec: (at - 10 * MINUTE) / 1000, toSec: (at + 20 * MINUTE) / 1000 });
+    // Only the sample's own token is read: the payer's SOL, USDT and SKR are not searched at all.
+    expect(queries.map((q) => q.token)).toEqual([USDC]);
+    expect(solCalls).toHaveLength(0);
     expect(res.suggested).toBe(SAMPLE.paymentSignature);
     expect(res.options.map((o) => o.candidate.payment.token.symbol)).toEqual(["USDC", "USDC"]);
     const best = res.options[0]!;
@@ -162,6 +165,22 @@ describe("runMatch", () => {
     expect(parsed.signer).toBe(WALLET);
     expect(parsed.sample).toEqual({ payer: SAMPLE.payer });
     expect(parsed.receiptTotal).toEqual({ amount: 2215, currency: "UAH" });
+    // The proof names the sample file, whatever hash the request carried.
+    expect(parsed.receiptHash).toBe(SAMPLE.receiptHash);
+    expect(HASH).not.toBe(SAMPLE.receiptHash);
+  });
+
+  it("writes a three-decimal currency's total and value as printed", async () => {
+    const { deps } = world({ usdc: [["sigUsdc", "2026-12-10T19:56:00Z", 39.82]] });
+    const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt({ amount: 12.345, currency: "KWD" }), receiptHash: HASH }, deps, NOW));
+    const best = res.options[0]!;
+    expect(best.valuation.valueInReceiptCurrency).toBe(12.344);
+    expect(best.valuation.gapToReceipt).toBe(0.001);
+    expect(best.attestation.message).toContain("receipt total: 12.345 KWD on 2026-12-10");
+    expect(best.attestation.message).toContain("value: 12.344 KWD");
+    const parsed = parseAttestationText(best.attestation.message)!;
+    expect(parsed.receiptTotal).toEqual({ amount: 12.345, currency: "KWD" });
+    expect(parsed.value).toEqual({ amount: 12.344, currency: "KWD" });
   });
 
   it("the same wall-clock time in Kyiv and Lisbon searches different windows and prefers different payments", async () => {
@@ -215,6 +234,10 @@ describe("runMatch", () => {
     const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH }, deps, NOW));
     expect(res.options).toHaveLength(1);
     expect(res.suggested).toBeNull();
+    // Not shown as a strong match either, and it says why.
+    expect(res.options[0]!.candidate.score).toBe(INCOMPLETE_MAX_SCORE);
+    expect(INCOMPLETE_MAX_SCORE).toBeLessThan(0.8);
+    expect(res.options[0]!.candidate.reasons).toContain(INCOMPLETE_REASON);
   });
 
   it("still suggests when the unread part is too far from the receipt to compete", async () => {
@@ -222,6 +245,8 @@ describe("runMatch", () => {
     const { deps } = world({ usdc: [["sigUsdc", "2026-12-10T19:56:00Z", 50]], solCoveredTo: "2026-12-11T04:53:00Z" });
     const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH }, deps, NOW));
     expect(res.suggested).toBe("sigUsdc");
+    expect(res.options[0]!.candidate.score).toBe(1);
+    expect(res.options[0]!.candidate.reasons).not.toContain(INCOMPLETE_REASON);
   });
 
   it("shows one option per transaction, keeps at most five, none below 0.2", async () => {
@@ -259,6 +284,8 @@ describe("runMatch", () => {
     const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH }, deps, NOW));
     expect(res.options.map((o) => o.candidate.payment.signature)).toEqual(["sigUsdc"]);
     expect(res.suggested).toBeNull();
+    expect(res.options[0]!.candidate.score).toBeLessThan(0.8);
+    expect(res.options[0]!.candidate.reasons).toContain(INCOMPLETE_REASON);
     // An unpriced payment a day and a half later cannot compete with a full match minutes after the receipt.
     const far = world({ usdc: [["sigUsdc", "2026-12-10T19:56:00Z", 50]], usdt: [["sigUsdt", "2026-12-12T07:00:00Z", 50]], noChart: ["tether"] });
     const later = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH }, far.deps, Date.parse("2026-12-12T08:00:00Z")));

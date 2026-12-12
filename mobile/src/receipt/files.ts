@@ -14,6 +14,10 @@ export interface ReceiptFile {
 }
 
 const MAX_SIDE = 1600
+/** PDFs go as they are; base64 adds a third, and the server takes 4.5 MB per request. */
+export const MAX_PDF_BYTES = 3_200_000
+
+export class FileTooLargeError extends Error {}
 
 /** SHA-256 of bytes, hex. */
 export function sha256Hex(bytes: Uint8Array): string {
@@ -42,7 +46,9 @@ export async function keepReceipt(sourceUri: string, mime: string): Promise<Rece
 /** What goes to the server for reading: a downscaled JPEG for photos, the PDF as it is. */
 export async function uploadPayload(file: ReceiptFile): Promise<{ mime: string; data: string }> {
   if (file.mime === 'application/pdf') {
-    return { mime: file.mime, data: await new File(file.uri).base64() }
+    const pdf = new File(file.uri)
+    if ((pdf.size ?? 0) > MAX_PDF_BYTES) throw new FileTooLargeError('PDF too large')
+    return { mime: file.mime, data: await pdf.base64() }
   }
   const context = ImageManipulator.manipulate(file.uri)
   const rendered = await context.renderAsync()

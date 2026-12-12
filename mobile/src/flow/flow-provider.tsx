@@ -10,10 +10,10 @@ import {
   useReducer,
   useRef,
 } from 'react'
-import { api } from '../api/client'
+import { api, TOO_LARGE_ERROR } from '../api/client'
 import type { MatchOption } from '../api/types'
 import type { Proof, ReceiptFields } from '../design/contract'
-import { blankFields, keepReceipt, phoneTimeZone, sha256Hex, uploadPayload } from '../receipt/files'
+import { blankFields, FileTooLargeError, keepReceipt, phoneTimeZone, sha256Hex, uploadPayload } from '../receipt/files'
 import { SAMPLE_FIELDS } from '../sample'
 import { SAMPLE_RECEIPT_PNG_BASE64 } from '../sample-receipt-data'
 import { saveProof } from '../storage/proofs'
@@ -84,8 +84,13 @@ export function FlowProvider({ children }: PropsWithChildren) {
     let payload: { mime: string; data: string }
     try {
       payload = await uploadPayload(file)
-    } catch {
-      dispatch({ type: 'read-failed', step: 1, error: ERRORS.fileProblem })
+    } catch (err) {
+      console.warn('prepare receipt', err)
+      dispatch({
+        type: 'read-failed',
+        step: 1,
+        error: err instanceof FileTooLargeError ? TOO_LARGE_ERROR : ERRORS.fileProblem,
+      })
       return false
     }
     const res = await api.read({ ...payload, timeZone: phoneTimeZone() })

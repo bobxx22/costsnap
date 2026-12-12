@@ -11,6 +11,13 @@ import {
   type ReadResponse,
 } from './types'
 
+/** The server (Vercel) refuses request bodies over 4.5 MB before our code runs, with a non-JSON 413. */
+export const TOO_LARGE_ERROR: UiError = {
+  kind: 'unreadable_receipt',
+  message: 'This file is too large to read. Take a photo of the receipt instead, or type the total.',
+  retryable: false,
+}
+
 export const NETWORK_ERROR: UiError = {
   kind: 'network',
   message: 'No connection. Your receipt is kept; try again.',
@@ -47,7 +54,7 @@ export async function post<T>(path: string, body: unknown, timeoutMs: number): P
     })
     const json = (await res.json().catch(() => null)) as Envelope<T> | null
     if (json && typeof json === 'object' && 'ok' in json) return json
-    return { ok: false, error: NETWORK_ERROR }
+    return { ok: false, error: res.status === 413 ? TOO_LARGE_ERROR : NETWORK_ERROR }
   } catch {
     return { ok: false, error: NETWORK_ERROR }
   } finally {

@@ -56,6 +56,15 @@
             "singleShareMimeTypes": ["image/*", "application/pdf"]
           }
         }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": false,
+          "savePhotosPermission": "CostSnap saves the receipt photo to your gallery so you can send the same file with the proof link.",
+          "isAccessMediaLocationEnabled": false,
+          "granularPermissions": ["photo"]
+        }
       ]
     ],
     "experiments": {

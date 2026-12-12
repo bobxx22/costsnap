@@ -55,3 +55,4 @@ vi.mock('@solana-mobile/seeker-connect-react-native', () => ({
     }
   },
 }))
+vi.mock('expo-media-library/legacy', () => ({ requestPermissionsAsync: vi.fn(), saveToLibraryAsync: vi.fn() }))

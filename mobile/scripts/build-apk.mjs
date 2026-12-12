@@ -38,7 +38,9 @@ const option = (name, fallback) => args.find((arg) => arg.startsWith(`--${name}=
 // back to translating ARM code, and React Native then looks for its libraries in the wrong folder.
 // The app talks only to its server; a build without one would quietly point at a placeholder domain.
 if (!process.env.EXPO_PUBLIC_API_URL && !flag('allow-placeholder')) {
-  console.error('Set EXPO_PUBLIC_API_URL to the server (e.g. https://costsnap-proof.vercel.app), or pass --allow-placeholder.')
+  console.error(
+    'Set EXPO_PUBLIC_API_URL to the server (e.g. https://costsnap-proof.vercel.app), or pass --allow-placeholder.',
+  )
   process.exit(1)
 }
 

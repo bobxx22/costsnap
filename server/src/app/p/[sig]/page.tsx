@@ -1,4 +1,5 @@
-import { createSolanaRpc } from "@solana/kit";
+import { getSeekerGenesisTokens } from "@solana-mobile/skr-genesis-token";
+import { address, createSolanaRpc } from "@solana/kit";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { readAttestation, sponsorAddresses, type ReadAttestation } from "@/lib/attestation-tx";
@@ -94,6 +95,20 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
   const sponsors = sponsorAddresses(env("SOLANA_SPONSOR_SECRET"), env("SPONSOR_ADDRESSES"));
   const writtenByCostSnap = proof.feePayer !== null && sponsors.includes(proof.feePayer);
   const sigOk = proof.signatureValid && proof.consistent && !proof.failed;
+
+  // The signature above proves control of the wallet; if that wallet holds a Seeker Genesis Token, the proof was
+  // signed by the owner of a Seeker phone. Informational: no token is not a failure.
+  let seeker: { member: string } | null = null;
+  if (writtenByCostSnap && sigOk) {
+    try {
+      const tokens = await getSeekerGenesisTokens(createSolanaRpc(historyRpcUrl()), address(a.signer), {
+        abortSignal: AbortSignal.timeout(6000),
+      });
+      if (tokens[0]) seeker = { member: tokens[0].memberNumber.toString() };
+    } catch {
+      seeker = null;
+    }
+  }
   const timeOk = payment?.blockTime ? Math.abs(Date.parse(payment.blockTime) - Date.parse(a.paid.time)) <= 1000 : false;
   const amountOk = payment?.amountOut !== null && payment?.amountOut !== undefined ? Math.abs(payment.amountOut - a.paid.amount) <= Math.max(1e-6, a.paid.amount * 1e-6) : false;
   const usesGeckoTerminal = /GeckoTerminal/i.test(a.rate.source);
@@ -188,6 +203,11 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
           <Check ok={sigOk}>
             The wallet {short(a.signer, 4, 4)} signed exactly this text; Solana checked the signature before recording it.
           </Check>
+          {seeker ? (
+            <Check ok>
+              Signed from a Seeker: the signing wallet holds Seeker Genesis Token #{seeker.member}.
+            </Check>
+          ) : null}
           <Check ok={Boolean(payment?.found && payment.succeeded)}>The payment exists on Solana and succeeded.</Check>
           <Check ok={Boolean(payment?.payerSigned)}>
             The payment was signed by {a.sample ? "the public payer" : "the same wallet"} ({short(payer, 4, 4)}).

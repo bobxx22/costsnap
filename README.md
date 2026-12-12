@@ -71,7 +71,10 @@ CoinGecko" and, for pool candles, "On-chain data provided by GeckoTerminal". The
   proof also shows in its history. A proof costs the server about 0.00001 SOL.
 - **The proof page** (`/p/<signature>`) reads the transaction from Solana and checks it on its own: the signature over
   the memo bytes, and the payment it names (it exists, it succeeded, the payer signed it, same time, same amount). A
-  receipt file dropped on the page is hashed in the browser and compared with the hash on chain.
+  receipt file dropped on the page is hashed in the browser and compared with the hash on chain. A proof signed by a
+  wallet that holds a Seeker Genesis Token is marked "Signed from a Seeker" (checked with Solana Mobile's
+  `@solana-mobile/skr-genesis-token`); a transaction in CostSnap's format that CostSnap's fee key did not pay for is
+  flagged as not written by CostSnap.
 
 ## Install
 

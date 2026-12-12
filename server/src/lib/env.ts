@@ -73,7 +73,12 @@ export function publicBaseUrl(): string {
   return "http://localhost:3000";
 }
 
-/** Solana Explorer link for a transaction on the configured network. */
+/** Solana Explorer link for a payment: payments are always mainnet. */
+export function paymentExplorerUrl(signature: string): string {
+  return `https://explorer.solana.com/tx/${signature}`;
+}
+
+/** Solana Explorer link for a proof transaction on the configured network. */
 export function explorerTxUrl(signature: string): string {
   const cluster = solanaNetwork() === "devnet" ? "?cluster=devnet" : "";
   return `https://explorer.solana.com/tx/${signature}${cluster}`;

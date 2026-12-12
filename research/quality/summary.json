@@ -1,0 +1,226 @@
+{
+ "pairs": 20,
+ "all": {
+  "pairs": 20,
+  "right": 10,
+  "wrong": 0,
+  "choose": 5,
+  "missed": 0,
+  "noneOk": 5,
+  "errors": 0
+ },
+ "realPaymentSyntheticReceipt": {
+  "pairs": 15,
+  "right": 10,
+  "wrong": 0,
+  "choose": 5,
+  "missed": 0,
+  "noneOk": 0,
+  "errors": 0,
+  "chooseExpectedListedFirst": 4,
+  "chooseExpectedListedSecond": 1
+ },
+ "receiptFitsNoPayment": {
+  "pairs": 5,
+  "right": 0,
+  "wrong": 0,
+  "choose": 0,
+  "missed": 0,
+  "noneOk": 5,
+  "errors": 0
+ },
+ "byToken": {
+  "USDC": {
+   "pairs": 10,
+   "right": 6,
+   "wrong": 0,
+   "choose": 4,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "SOL": {
+   "pairs": 4,
+   "right": 4,
+   "wrong": 0,
+   "choose": 0,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "USDT": {
+   "pairs": 1,
+   "right": 0,
+   "wrong": 0,
+   "choose": 1,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  }
+ },
+ "byReceiptTime": {
+  "printed": {
+   "pairs": 13,
+   "right": 8,
+   "wrong": 0,
+   "choose": 5,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "notPrinted": {
+   "pairs": 2,
+   "right": 2,
+   "wrong": 0,
+   "choose": 0,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  }
+ },
+ "byAmountGap": {
+  "fee0pct": {
+   "pairs": 4,
+   "right": 3,
+   "wrong": 0,
+   "choose": 1,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "fee0.5pct": {
+   "pairs": 3,
+   "right": 2,
+   "wrong": 0,
+   "choose": 1,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "fee1.5pct": {
+   "pairs": 3,
+   "right": 2,
+   "wrong": 0,
+   "choose": 1,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "fee2.5pct": {
+   "pairs": 3,
+   "right": 3,
+   "wrong": 0,
+   "choose": 0,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "discount3pct": {
+   "pairs": 2,
+   "right": 0,
+   "wrong": 0,
+   "choose": 2,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  }
+ },
+ "byReceiptCurrency": {
+  "UAH": {
+   "pairs": 3,
+   "right": 2,
+   "wrong": 0,
+   "choose": 1,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "EUR": {
+   "pairs": 3,
+   "right": 3,
+   "wrong": 0,
+   "choose": 0,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "PLN": {
+   "pairs": 3,
+   "right": 1,
+   "wrong": 0,
+   "choose": 2,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "USD": {
+   "pairs": 3,
+   "right": 2,
+   "wrong": 0,
+   "choose": 1,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  },
+  "GBP": {
+   "pairs": 3,
+   "right": 2,
+   "wrong": 0,
+   "choose": 1,
+   "missed": 0,
+   "noneOk": 0,
+   "errors": 0
+  }
+ },
+ "ids": {
+  "right": [
+   "p02",
+   "p03",
+   "p04",
+   "p05",
+   "p08",
+   "p09",
+   "p11",
+   "p12",
+   "p13",
+   "p15"
+  ],
+  "wrong": [],
+  "choose": [
+   "p01",
+   "p06",
+   "p07",
+   "p10",
+   "p14"
+  ],
+  "missed": [],
+  "noneOk": [
+   "n01",
+   "n02",
+   "n03",
+   "n04",
+   "n05"
+  ],
+  "errors": []
+ },
+ "whyChoose": {
+  "discountBelowSuggestThreshold": [
+   "p06",
+   "p14"
+  ],
+  "sameAmountPaidTwiceMinutesApart": [
+   "p07",
+   "p10"
+  ],
+  "similarPaymentSecondsApart": [
+   "p01"
+  ]
+ },
+ "sourceCheck": {
+  "wallets": 15,
+  "transfersInBothSources": 140,
+  "onlyHelius": 0,
+  "onlyCoinGecko": 0,
+  "amountDiffers": 0
+ }
+}

@@ -110,6 +110,10 @@ Deploy `server/` to Vercel and set the variables from [`.env.example`](.env.exam
 
 ## How well it works
 
+- **Matching quality** ([research/quality](research/quality/README.md)): 20 receipt and payment pairs built from public
+  mainnet payments of the last six days, with made-up receipts in five currencies: **0 wrong links**, 0 missed
+  payments; 10 preselected correctly, 5 left for the user to choose (identical payments minutes apart, or a receipt
+  total above the payment), and none of the 5 receipts that fit no payment got a suggestion.
 - **Matching** is tested on the cases that break naive matchers: a card or network fee included in the paid amount, two
   payments of a similar amount minutes apart (nothing is preselected; you choose), a receipt in another currency than the
   payment (EUR receipt paid in USDC, UAH receipt paid in SOL), and the receipt's time zone (the same wall-clock time in

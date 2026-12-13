@@ -35,6 +35,12 @@ export interface MatchRequest {
    * connected wallet's own payments. The proof then says it is a sample.
    */
   sample?: boolean;
+  /**
+   * Test builds only: match the person's own receipt against the sample's public payer instead of the connected
+   * wallet, to try the whole path without paying. Needs the receipt time; the proof then says it is a sample.
+   * The server answers it only while ALLOW_DEMO_PAYER=1.
+   */
+  demo?: boolean;
 }
 
 /** One payment that may be the one on the receipt, priced, with the exact text the wallet would sign. */

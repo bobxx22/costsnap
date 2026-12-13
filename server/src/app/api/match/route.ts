@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { MatchResponse } from "@/lib/api";
 import type { UiError } from "@/lib/contract";
-import { MissingConfigError } from "@/lib/env";
+import { MissingConfigError, env } from "@/lib/env";
 import { clientKey, coinGeckoCallsAvailable, takeLimit } from "@/lib/limits";
 import { defaultMatchDeps, runMatch, type MatchDeps } from "@/lib/match-service";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
@@ -35,6 +35,7 @@ const Body = z.object({
   receipt: Receipt,
   receiptHash: z.string().regex(/^[0-9a-fA-F]{64}$/),
   sample: z.boolean().optional(),
+  demo: z.boolean().optional(),
 });
 
 const STATUS: Record<UiError["kind"], number> = {
@@ -52,6 +53,8 @@ const fail = (error: UiError, status: number) => NextResponse.json<MatchResponse
 const BAD_REQUEST: UiError = { kind: "unknown", message: "The request was not understood. Go back and try again.", retryable: false };
 
 /** The instance has used its CoinGecko calls for the day: worded like the daily total, which it stands beside. */
+const DEMO_OFF: UiError = { kind: "unknown", message: "Test mode is off on this server.", retryable: false };
+
 const SEARCHES_PAUSED: UiError = {
   kind: "limit",
   message: "Today's limit of payment searches is reached. Try again after 00:00 UTC, or try the sample receipt.",
@@ -76,6 +79,8 @@ export async function POST(req: Request) {
   // of people's own receipts stop for the day once this instance's CoinGecko calls reach the budget; the sample,
   // which the cache answers, keeps working.
   const sample = body.sample === true;
+  // Test mode (test builds only) is answered only while the server allows it, so it can be switched off.
+  if (!sample && body.demo === true && env("ALLOW_DEMO_PAYER") !== "1") return fail(DEMO_OFF, 403);
   if (!sample && !coinGeckoCallsAvailable()) return fail(SEARCHES_PAUSED, 429);
   const limit = sample
     ? await takeLimit("sample_match", clientKey(req.headers))

@@ -170,6 +170,37 @@ describe("runMatch", () => {
     expect(HASH).not.toBe(SAMPLE.receiptHash);
   });
 
+  it("test mode: the person's own receipt against the public payer in the short window, marked as a sample", async () => {
+    const at = Date.parse("2026-12-10T19:53:00Z");
+    const { deps, queries, solCalls } = world({
+      usdc: [
+        ["sigPubA", "2026-12-10T19:55:00Z", 50],
+        ["sigPubB", "2026-12-10T20:30:00Z", 50],
+      ],
+      sol: [["sigNative", "2026-12-10T19:54:00Z", 0.5]],
+    });
+    const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, demo: true }, deps, NOW));
+    expect(queries[0]).toMatchObject({ wallet: SAMPLE.payer, fromSec: (at - 10 * MINUTE) / 1000, toSec: (at + 20 * MINUTE) / 1000 });
+    expect(queries.map((q) => q.token)).toEqual([USDC]);
+    expect(solCalls).toHaveLength(0);
+    expect(res.suggested).toBe("sigPubA");
+    const best = res.options[0]!;
+    // The receipt is the person's own, and so is the file the proof names.
+    expect(best.valuation.receipt).toEqual(receipt());
+    const parsed = parseAttestationText(best.attestation.message)!;
+    expect(parsed.signer).toBe(WALLET);
+    expect(parsed.sample).toEqual({ payer: SAMPLE.payer });
+    expect(parsed.receiptHash).toBe(HASH);
+    expect(parsed.receiptTotal).toEqual({ amount: 2250, currency: "UAH" });
+  });
+
+  it("test mode needs the receipt time and searches nothing without it", async () => {
+    const { deps, queries } = world({});
+    const res = await runMatch({ wallet: WALLET, receipt: receipt({ time: null }), receiptHash: HASH, demo: true }, deps, NOW);
+    expect(res).toEqual({ ok: false, error: { kind: "unknown", message: expect.stringContaining("Test mode"), retryable: false } });
+    expect(queries).toHaveLength(0);
+  });
+
   it("writes a three-decimal currency's total and value as printed", async () => {
     const { deps } = world({ usdc: [["sigUsdc", "2026-12-10T19:56:00Z", 39.82]] });
     const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt({ amount: 12.345, currency: "KWD" }), receiptHash: HASH }, deps, NOW));

@@ -9,6 +9,7 @@ import { env, historyRpcUrl, solanaNetwork, solanaRpcUrl } from "@/lib/env";
 import { cached, MINUTE, sharedCache } from "@/lib/http";
 import { clientKey, takeLocalLimit } from "@/lib/limits";
 import { checkPayment, type PaymentCheck } from "@/lib/payment-check";
+import { SAMPLE } from "@/lib/sample";
 import { HashCheck } from "./hash-check";
 import styles from "./proof.module.css";
 
@@ -264,7 +265,7 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
 
       <section className={styles.checks}>
         <h2 className={styles.h2}>Check the receipt file</h2>
-        <HashCheck expected={a.receiptHash} sampleFile={a.sample ? "/sample-receipt.png" : null} />
+        <HashCheck expected={a.receiptHash} sampleFile={a.receiptHash === SAMPLE.receiptHash ? "/sample-receipt.png" : null} />
       </section>
 
       <section className={styles.limits}>

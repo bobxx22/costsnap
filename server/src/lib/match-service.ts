@@ -61,6 +61,8 @@ export interface MatchInput {
   receiptHash: string;
   /** The judge path: the bundled SAMPLE receipt against its public payment. */
   sample?: boolean;
+  /** Test mode: the person's own receipt against the sample's public payer; the proof is marked as a sample. */
+  demo?: boolean;
 }
 
 export interface MatchDeps extends PaymentsDeps, RateDeps {
@@ -91,6 +93,11 @@ const ERRORS = {
     message: "Solana payments can be searched from October 2020 on, and this receipt is older. Check its date.",
     retryable: false,
   },
+  demoTime: {
+    kind: "unknown",
+    message: "Test mode needs the receipt's time. Add it, then try again.",
+    retryable: false,
+  },
   unavailable: { kind: "unknown", message: "Matching is not available right now. Try again later.", retryable: true },
   unknown: { kind: "unknown", message: "Something went wrong. Try again.", retryable: true },
 } satisfies Record<string, UiError>;
@@ -108,11 +115,16 @@ export async function runMatch(input: MatchInput, deps: MatchDeps, now: number =
 
 async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<MatchResponse> {
   const sample = input.sample === true;
+  // Test mode searches the sample's busy public payer for the person's own receipt, the way the sample does.
+  const demo = !sample && input.demo === true;
+  const publicPayer = sample || demo;
   const receipt: ReceiptFields = sample ? { ...SAMPLE.receipt, unsure: [...SAMPLE.receipt.unsure] } : input.receipt;
-  const payer = sample ? SAMPLE.payer : input.wallet;
+  const payer = publicPayer ? SAMPLE.payer : input.wallet;
   const { at: receiptAt, day } = receiptTimes(receipt);
+  // A whole day of that payer is thousands of payments: test mode reads only the short window around a time.
+  if (demo && receiptAt === null) return { ok: false, error: { ...ERRORS.demoTime } };
 
-  const window = searchWindow(receiptAt, day, sample);
+  const window = searchWindow(receiptAt, day, publicPayer);
   const nowSec = Math.floor(now / 1000) - 5;
   const fromSec = Math.floor(window.fromMs / 1000);
   const toSec = Math.min(Math.floor(window.toMs / 1000), nowSec);
@@ -126,7 +138,7 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
   const search = await findOutgoingPayments(payer, fromSec, toSec, deps, {
     priorityToSec: Math.floor(window.priorityToMs / 1000),
     // The sample receipt was paid in one token: its busy payer's other tokens are not read.
-    tokens: sample ? [SAMPLE.token] : undefined,
+    tokens: publicPayer ? [SAMPLE.token] : undefined,
   });
   if (search.payments.length === 0) return { ok: true, options: [], suggested: null };
 
@@ -229,7 +241,8 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
         },
         fx: rate.fx ?? null,
         value,
-        sample,
+        // The payment is not the signer's: the text says so, for the sample and for test mode alike.
+        sample: publicPayer,
         issuedAt,
       });
       return {

@@ -47,6 +47,23 @@ afterEach(() => {
 });
 
 describe("POST /api/match", () => {
+  it("answers test mode only while the server allows it", async () => {
+    runMatch.mockResolvedValue({ ok: true, options: [], suggested: null } satisfies MatchResponse);
+    const demo = { ...body, sample: false, demo: true };
+    vi.stubEnv("ALLOW_DEMO_PAYER", "");
+    const off = await post(demo);
+    expect(off.status).toBe(403);
+    expect(((await off.json()) as MatchResponse).ok).toBe(false);
+    expect(runMatch).not.toHaveBeenCalled();
+    vi.stubEnv("ALLOW_DEMO_PAYER", "1");
+    const on = await post(demo);
+    expect(on.status).toBe(200);
+    expect(runMatch.mock.calls[0]![0]).toMatchObject({ demo: true, sample: false });
+    // It searches like a wallet's own receipt: counted against that wallet.
+    expect(takeLimit).toHaveBeenCalledWith("match", expect.objectContaining({ wallet: body.wallet }));
+    vi.unstubAllEnvs();
+  });
+
   it("runs the match with the checked body and returns its result", async () => {
     const result: MatchResponse = { ok: true, options: [], suggested: null };
     runMatch.mockResolvedValue(result);

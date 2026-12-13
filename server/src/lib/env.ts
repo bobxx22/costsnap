@@ -18,7 +18,8 @@ export type EnvName =
   | "MATCH_DAILY_LIMIT"
   | "COINGECKO_DAILY_CALLS"
   | "MEMO_PROGRAM"
-  | "SPONSOR_ADDRESSES";
+  | "SPONSOR_ADDRESSES"
+  | "ALLOW_DEMO_PAYER";
 
 export function env(name: EnvName): string | undefined {
   const value = process.env[name]?.trim();

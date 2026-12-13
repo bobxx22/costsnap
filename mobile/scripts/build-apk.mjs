@@ -47,10 +47,17 @@ if (!process.env.EXPO_PUBLIC_API_URL && !flag('allow-placeholder')) {
 }
 
 const archs = option('archs', 'arm64-v8a,armeabi-v7a,x86_64')
+const demoBuild = process.env.EXPO_PUBLIC_COSTSNAP_DEMO === '1'
 const testBuild =
-  process.env.COSTSNAP_ALLOW_CLEARTEXT === '1' || !(process.env.EXPO_PUBLIC_API_URL ?? '').startsWith('https://')
+  demoBuild ||
+  process.env.COSTSNAP_ALLOW_CLEARTEXT === '1' ||
+  !(process.env.EXPO_PUBLIC_API_URL ?? '').startsWith('https://')
 // A test build never takes the release APK's place, on disk either.
-const output = path.join(root, 'dist', option('out', testBuild ? 'costsnap-test.apk' : 'costsnap.apk'))
+const output = path.join(
+  root,
+  'dist',
+  option('out', demoBuild ? 'costsnap-demo.apk' : testBuild ? 'costsnap-test.apk' : 'costsnap.apk'),
+)
 
 function run(command, commandArgs, options = {}) {
   console.log(`\n> ${command} ${commandArgs.join(' ')}`)

@@ -10,6 +10,7 @@ import {
   useReducer,
   useRef,
 } from 'react'
+import { AppConfig } from '@/constants/app-config'
 import { api, NETWORK_ERROR, TOO_LARGE_ERROR } from '../api/client'
 import type { MatchOption, MatchResponse } from '../api/types'
 import type { Proof, ReceiptFields } from '../design/contract'
@@ -136,7 +137,13 @@ export function FlowProvider({ children }: PropsWithChildren) {
     dispatch({ type: 'match-start', key, receiptHash })
     // Whatever goes wrong ends the search with an error, never a screen left loading.
     const res = await api
-      .match({ wallet, receipt: fields, receiptHash, sample })
+      .match({
+        wallet,
+        receipt: fields,
+        receiptHash,
+        sample,
+        ...(!sample && AppConfig.demoPayer ? { demo: true } : {}),
+      })
       .catch((): MatchResponse => ({ ok: false, error: NETWORK_ERROR }))
     if (res.ok) dispatch({ type: 'match-done', key, options: res.options, suggested: res.suggested, at: Date.now() })
     else dispatch({ type: 'match-failed', key, error: res.error })
@@ -157,7 +164,8 @@ export function FlowProvider({ children }: PropsWithChildren) {
             wallet: wallet.address,
             payment: option.candidate.payment.signature,
             receiptHash,
-            sample: current.source === 'sample',
+            // A test build's own receipts are matched against the sample's payer: their texts say sample too.
+            sample: current.source === 'sample' || AppConfig.demoPayer,
           })
     if (problem !== null || receiptHash === null) {
       dispatch({

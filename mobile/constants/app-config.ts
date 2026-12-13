@@ -13,4 +13,9 @@ export class AppConfig {
     icon: 'icon.png',
   }
   static apiUrl = apiUrl
+  /**
+   * Test builds only (EXPO_PUBLIC_COSTSNAP_DEMO=1): a receipt of one's own is matched against the sample's public
+   * payer, so the whole path can be tried without paying. Its proofs say they are samples. Never in a release.
+   */
+  static demoPayer = process.env.EXPO_PUBLIC_COSTSNAP_DEMO === '1'
 }

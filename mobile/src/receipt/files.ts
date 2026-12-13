@@ -4,8 +4,11 @@ import { getCalendars, getLocales } from 'expo-localization'
 import { createHash } from 'react-native-quick-crypto'
 import type { ReceiptFields } from '../design/contract'
 
-/** A receipt file kept on the phone. The proof carries only `hash`; the file never leaves the phone except
- * as a downscaled copy sent once to the server for reading, which does not store it. */
+/**
+ * A receipt file kept on the phone. The proof carries only `hash`. A downscaled copy goes to the server once for
+ * reading and is not kept there; the file itself goes to CostSnap's private storage before a proof is signed (see
+ * upload.ts), so the file a proof names cannot be swapped afterwards.
+ */
 export interface ReceiptFile {
   uri: string
   mime: string
@@ -95,6 +98,22 @@ export async function uploadPayload(file: ReceiptFile): Promise<{ mime: string; 
 /** The phone's IANA time zone. */
 export function phoneTimeZone(): string {
   return getCalendars()[0]?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC'
+}
+
+/**
+ * The text that stands for a receipt typed by hand without a file: its hash goes into the proof, and the text itself
+ * is what CostSnap keeps, exactly as hashed (UTF-8).
+ */
+export function manualReceiptText(fields: ReceiptFields): string {
+  const canonical = JSON.stringify([
+    fields.date,
+    fields.time,
+    fields.timeZone,
+    fields.amount,
+    fields.currency,
+    fields.merchant,
+  ])
+  return `costsnap manual receipt v1\n${canonical}`
 }
 
 /**

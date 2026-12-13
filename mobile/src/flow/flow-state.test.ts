@@ -77,6 +77,50 @@ describe('flowReducer', () => {
     expect(s.selected).toBeNull()
   })
 
+  it('shows the receipt file on its way before the wallet is asked, and clears a past error', () => {
+    let s = flowReducer(begun(), {
+      type: 'signing',
+      state: 'error',
+      error: { kind: 'network', message: 'x', retryable: true },
+    })
+    s = flowReducer(s, { type: 'signing', state: 'uploading' })
+    expect(s.signing).toBe('uploading')
+    expect(s.signError).toBeNull()
+    s = flowReducer(s, { type: 'signing', state: 'awaiting_wallet' })
+    expect(s.signing).toBe('awaiting_wallet')
+  })
+
+  it('keeps a pasted transaction signature for the receipt in hand only', () => {
+    const pasted = candidates[0]!.payment.signature
+    let s = flowReducer({ ...begun(), fields: receiptKyivDinner }, { type: 'paste-signature', signature: pasted })
+    expect(s.pastedSignature).toBe(pasted)
+    // Editing the fields keeps it; going back to the search clears it; a new receipt starts without one.
+    s = flowReducer(s, { type: 'set-fields', fields: { ...receiptKyivDinner, merchant: 'Other' } })
+    expect(s.pastedSignature).toBe(pasted)
+    expect(flowReducer(s, { type: 'paste-signature', signature: null }).pastedSignature).toBeNull()
+    expect(flowReducer(s, { type: 'begin', source: 'camera', file, fields: null }).pastedSignature).toBeNull()
+    expect(flowReducer(s, { type: 'reset' }).pastedSignature).toBeNull()
+  })
+
+  it('a pasted transaction is a different search from the one around the receipt time', () => {
+    const pasted = candidates[0]!.payment.signature
+    const around = matchKey('W', receiptKyivDinner, false, file.hash, null)
+    const one = matchKey('W', receiptKyivDinner, false, file.hash, pasted)
+    expect(one).not.toBe(around)
+    expect(matchKey('W', receiptKyivDinner, false, file.hash, candidates[1]!.payment.signature)).not.toBe(one)
+    expect(matchKey('W', receiptKyivDinner, false, file.hash)).toBe(around)
+    // An answer for the search around the time is not taken for the pasted one.
+    let s = flowReducer(
+      { ...begun(), fields: receiptKyivDinner },
+      { type: 'match-start', key: around, receiptHash: file.hash },
+    )
+    s = flowReducer(s, { type: 'match-start', key: one, receiptHash: file.hash })
+    s = flowReducer(s, { type: 'match-done', key: around, options: [option(1)], suggested: null, at: 1 })
+    expect(s.match.state).toBe('loading')
+    s = flowReducer(s, { type: 'match-done', key: one, options: [option(0)], suggested: null, at: 2 })
+    expect(s.match.options).toEqual([option(0)])
+  })
+
   it('search key changes with the wallet, the fields, the sample flag and the receipt file', () => {
     const a = matchKey('W1', receiptKyivDinner, false, file.hash)
     expect(matchKey('W2', receiptKyivDinner, false, file.hash)).not.toBe(a)

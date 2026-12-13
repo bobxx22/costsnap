@@ -10,9 +10,11 @@ export default function Match() {
   const flow = useFlow()
   const wallet = useSeekerWallet()
   const address = wallet.account?.address
-  const { fields, match, selected } = flow.state
-  // Stable callback; it searches only when the wallet or the confirmed fields changed, or the options went stale.
+  const { fields, match, selected, pastedSignature } = flow.state
+  // Stable callbacks; a search runs only when the wallet, the confirmed fields or the pasted transaction changed, or
+  // the options went stale.
   const runMatch = flow.match
+  const lookUpPayment = flow.lookUpPayment
   const openedWith = useRef(Boolean(fields && address))
 
   // Only on arrival: a screen still in the stack must not redirect when the flow is reset elsewhere.
@@ -37,12 +39,21 @@ export default function Match() {
       candidates={match.options.map((o) => o.candidate)}
       selectedSignature={selected}
       error={state === 'empty' ? ERRORS.noPayments : match.error}
+      pastedSignature={pastedSignature}
       onSelect={(signature) => flow.select(signature)}
       onConfirm={() => {
         if (flow.selected) router.push('/result')
       }}
-      onRetry={() => address && void runMatch(address, true)}
+      onRetry={() => {
+        if (address) void runMatch(address, true)
+      }}
       onBack={() => router.back()}
+      onUseSignature={(signature) => {
+        if (address) void lookUpPayment(address, signature)
+      }}
+      onClearSignature={() => {
+        if (address) void lookUpPayment(address, null)
+      }}
     />
   )
 }

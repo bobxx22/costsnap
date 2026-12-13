@@ -38,6 +38,8 @@ export default function Home() {
           if (error.kind !== 'sign_rejected') Alert.alert('Wallet', error.message)
         })
       }}
+      onOpenSettings={() => router.push('/settings')}
+      onOpenHistory={() => router.push('/history')}
       onScan={() => router.push('/capture')}
       onTrySample={() => {
         if (starting.current) return

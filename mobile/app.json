@@ -2,7 +2,7 @@
   "expo": {
     "name": "CostSnap",
     "slug": "costsnap",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "costsnap",
@@ -22,7 +22,7 @@
       ],
       "predictiveBackGestureEnabled": false,
       "package": "app.costsnap.mobile",
-      "versionCode": 1,
+      "versionCode": 2,
       "permissions": ["android.permission.CAMERA"]
     },
     "plugins": [
@@ -73,7 +73,14 @@
           "isAccessMediaLocationEnabled": false,
           "granularPermissions": ["photo"]
         }
-      ]
+      ],
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": false
+        }
+      ],
+      "expo-mail-composer"
     ],
     "experiments": {
       "reactCompiler": true,

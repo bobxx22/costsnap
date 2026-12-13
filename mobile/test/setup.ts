@@ -25,7 +25,13 @@ vi.mock('expo-file-system', () => {
     create() {}
     async write() {}
   }
-  return { Directory, File, Paths: { document: new Directory(), cache: new Directory() } }
+  return {
+    Directory,
+    File,
+    Paths: { document: new Directory(), cache: new Directory() },
+    FileMode: { ReadOnly: 'r' },
+    UploadType: { BINARY_CONTENT: 0, MULTIPART: 1 },
+  }
 })
 vi.mock('expo-image-manipulator', () => ({ ImageManipulator: { manipulate: vi.fn() }, SaveFormat: { JPEG: 'jpeg' } }))
 vi.mock('expo-localization', () => ({
@@ -56,3 +62,27 @@ vi.mock('@solana-mobile/seeker-connect-react-native', () => ({
   },
 }))
 vi.mock('expo-media-library/legacy', () => ({ requestPermissionsAsync: vi.fn(), saveToLibraryAsync: vi.fn() }))
+vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '1.1.0' } } }))
+vi.mock('expo-device', () => ({ brand: 'google', modelName: 'sdk_gphone64_x86_64', osVersion: '16', isDevice: false }))
+vi.mock('expo-secure-store', () => {
+  // An in-memory stand-in for the Android Keystore-backed storage.
+  const items = new Map<string, string>()
+  return {
+    getItemAsync: vi.fn(async (key: string) => items.get(key) ?? null),
+    setItemAsync: vi.fn(async (key: string, value: string) => {
+      items.set(key, value)
+    }),
+    deleteItemAsync: vi.fn(async (key: string) => {
+      items.delete(key)
+    }),
+  }
+})
+vi.mock('expo-mail-composer', () => ({
+  isAvailableAsync: vi.fn(async () => true),
+  composeAsync: vi.fn(async () => ({ status: 'sent' })),
+}))
+vi.mock('expo-sharing', () => ({
+  shareAsync: vi.fn(async () => {}),
+  isAvailableAsync: vi.fn(async () => true),
+  useIncomingShare: () => ({ resolvedSharedPayloads: [], clearSharedPayloads: () => {} }),
+}))

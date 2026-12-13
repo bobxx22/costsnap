@@ -1,6 +1,8 @@
 /**
  * Android opens the app with a share intent ("Share to CostSnap") or a deep link. Share intents carry no route,
  * so anything that is not one of the app's own paths starts at Home; the shared file is picked up there.
+ * The identity service sends the phone back to costsnap://identity-done when a check ends: that opens Settings,
+ * where the result shows.
  */
 const ROUTES = [
   '/',
@@ -10,15 +12,21 @@ const ROUTES = [
   '/match',
   '/result',
   '/history',
+  '/settings',
   ...(__DEV__ ? ['/dev/gallery'] : []),
 ]
+
+/** Links the app is sent back to from elsewhere, and the screen each one opens. */
+const RETURNS: Record<string, string> = { '/identity-done': '/settings' }
 
 export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
   try {
     const url = new URL(path, 'costsnap://app')
-    const route =
+    const route = (
       url.protocol === 'costsnap:' && url.host && url.host !== 'app' ? `/${url.host}${url.pathname}` : url.pathname
-    if (ROUTES.includes(route) || route.startsWith('/proof/')) return route.replace(/\/+$/, '') || '/'
+    ).replace(/\/+$/, '')
+    if (RETURNS[route]) return RETURNS[route]
+    if (ROUTES.includes(route) || route.startsWith('/proof/')) return route || '/'
   } catch {
     // fall through
   }

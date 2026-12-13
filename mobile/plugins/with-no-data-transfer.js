@@ -3,9 +3,10 @@ const path = require('node:path')
 const { withAndroidManifest, withDangerousMod } = require('expo/config-plugins')
 
 /**
- * Keeps the app's data (the receipt in hand, the list of proofs, the install id, the wallet's authorization) on
- * this phone. allowBackup=false in app.json turns off cloud backups; on Android 12 and later a device-to-device
- * transfer still copies an app's data unless its data extraction rules leave it out, which these do.
+ * Keeps the app's data (the receipt in hand, the list of proofs, the install id, the wallet's authorization, the
+ * sign-in session in secure storage) on this phone. allowBackup=false in app.json turns off cloud backups; on Android
+ * 12 and later a device-to-device transfer still copies an app's data unless its data extraction rules leave it out,
+ * which these do. They cover expo-secure-store's data too, so its own backup rules are switched off in app.json.
  */
 const DOMAINS = ['root', 'file', 'database', 'sharedpref', 'external']
 const excludeAll = DOMAINS.map((domain) => `    <exclude domain="${domain}" path="." />`).join('\n')

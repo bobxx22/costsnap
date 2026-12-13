@@ -40,7 +40,7 @@ export default function Capture() {
       <Text style={styles.permissionText}>
         {permission?.canAskAgain === false
           ? 'Camera access is off for CostSnap. Turn it on in Android settings, or pick a photo or PDF instead.'
-          : 'CostSnap needs the camera to photograph the receipt. A smaller copy is sent once to read the fields and is not stored.'}
+          : 'CostSnap needs the camera to photograph the receipt. A smaller copy is sent to read the fields. Once you pick the payment to prove, the photo itself goes to CostSnap and is kept privately as evidence.'}
       </Text>
       {permission?.canAskAgain !== false ? (
         <Pressable

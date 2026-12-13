@@ -37,6 +37,8 @@ export interface FlowState {
     /** When the options arrived (ms). Their attestation texts expire on the server after 30 minutes. */
     at: number | null
   }
+  /** A transaction signature the person pasted: the search then looks up only that payment. */
+  pastedSignature: string | null
   selected: string | null
   signing: ResultScreenProps['signing']
   signError: UiError | null
@@ -49,6 +51,7 @@ export const initialState: FlowState = {
   steps: [],
   readError: null,
   match: { state: 'idle', options: [], suggested: null, error: null, key: null, receiptHash: null, at: null },
+  pastedSignature: null,
   selected: null,
   signing: 'idle',
   signError: null,
@@ -60,6 +63,7 @@ export type FlowAction =
   | { type: 'read-done'; fields: ReceiptFields }
   | { type: 'read-failed'; step: number; error: UiError }
   | { type: 'set-fields'; fields: ReceiptFields }
+  | { type: 'paste-signature'; signature: string | null }
   | { type: 'match-start'; key: string; receiptHash: string }
   | { type: 'match-done'; key: string; options: MatchOption[]; suggested: string | null; at: number }
   | { type: 'match-failed'; key: string; error: UiError }
@@ -92,6 +96,8 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
       return { ...state, steps: steps(action.step, true), readError: action.error }
     case 'set-fields':
       return { ...state, fields: action.fields }
+    case 'paste-signature':
+      return { ...state, pastedSignature: action.signature }
     case 'match-start':
       return {
         ...state,
@@ -152,11 +158,17 @@ export function selectedOption(state: FlowState): MatchOption | undefined {
 }
 
 /**
- * Identifies a search: the same wallet, the same confirmed fields and the same receipt file give the same answer.
- * The file is part of it because the texts to sign name the file's hash: an answer for an earlier photo of the same
- * receipt must not be taken for the current one.
+ * Identifies a search: the same wallet, the same confirmed fields, the same receipt file and the same pasted
+ * transaction (or none) give the same answer. The file is part of it because the texts to sign name the file's hash:
+ * an answer for an earlier photo of the same receipt must not be taken for the current one.
  */
-export function matchKey(wallet: string, fields: ReceiptFields, sample: boolean, receiptHash: string): string {
+export function matchKey(
+  wallet: string,
+  fields: ReceiptFields,
+  sample: boolean,
+  receiptHash: string,
+  pastedSignature: string | null = null,
+): string {
   return JSON.stringify([
     wallet,
     sample,
@@ -166,5 +178,6 @@ export function matchKey(wallet: string, fields: ReceiptFields, sample: boolean,
     fields.amount,
     fields.currency,
     receiptHash,
+    pastedSignature,
   ])
 }

@@ -19,18 +19,31 @@ For DAO contributors and freelancers who pay in crypto and get reimbursed or aud
 ## What it does
 
 1. **Connect** your wallet (Seed Vault on a Seeker, or Phantom, Solflare and other Mobile Wallet Adapter wallets).
-2. **Snap** the receipt, or pick a photo or PDF. The file is kept on the phone; only its SHA-256 goes into the proof.
+2. **Snap** the receipt, or pick a photo or PDF. Its SHA-256 is what the proof names.
 3. **Read**: a downscaled copy of a photo, or a PDF as it is, goes to the server once; it reads the date, time,
-   total, currency and merchant and keeps nothing. You correct anything before going on.
+   total, currency and merchant. You correct anything before going on; what was read and what you changed is logged.
 4. **Match**: the server finds the outgoing payments of your wallet around the receipt time (USDC, USDT, SOL), values
    each one in the receipt currency at the market rate nearest its time and ranks them. SKR, the Seeker token, counts
    as a payment too. The best one is preselected only when it is clearly the best; otherwise you choose. When some
    payments near the receipt time could not be read or priced, nothing is called a strong match.
 5. **Result**: one big number in the receipt currency, the rate with its real data step (1-minute, 5-minute, hourly), the
    payment with a link to the explorer, and what you would have booked with the day's average or today's rate.
-6. **Sign**: your wallet signs a short readable statement. The server writes it to Solana mainnet and pays the fee, so an
-   empty wallet works. You get a link: anyone can open it, see the proof checked live, and drop the receipt file to
-   confirm it is the same file.
+6. **Sign**: before the wallet is asked, the receipt file goes to CostSnap, which reads it back and checks its SHA-256;
+   a proof is written only for a file CostSnap holds, so the picture cannot be swapped afterwards. Your wallet signs a
+   short readable statement, and the server writes it to Solana mainnet and pays the fee, so an empty wallet works. You
+   get a link: anyone can open it, see the proof checked live, and drop the receipt file to confirm it is the same file.
+7. **Keep and send**: each proof can go to your Telegram chat (@costsnap_bot) as soon as it is written, or by email with
+   the receipt attached; Settings exports every proof with its receipt file as one ZIP (CSV, JSON and the files).
+
+**Accounts, checks and evidence.** Signing in is one wallet signature of a plain sign-in text (no funds move). It
+unlocks Settings: the wallet (disconnecting asks first), the Seeker Genesis Token badge, an optional passport or ID
+check, Telegram and email delivery, export, and the full history. The ID check runs at Didit; CostSnap keeps only the
+result and its date, never the document, shows it on proof pages as "strong evidence, not a guarantee", and forbids
+checking with someone else's document. The service runs in Didit's test mode for now, and every such result is labelled
+as test mode. A payment you know can also be linked directly by its transaction signature, however old (from October
+2020 on), instead of searching around the receipt time. Every step (read, edits, payments offered, the one signed,
+upload, proof, delivery, export) is logged with salted device and network hashes, so a disputed proof can be looked
+into later.
 
 **Try it without a payment of your own:** "Try with a sample receipt" on the home screen opens a receipt made for the
 demo (marked SAMPLE) whose total belongs to a real public mainnet USDC payment, a withdrawal from an exchange hot
@@ -77,7 +90,8 @@ CoinGecko" and, for pool candles, "On-chain data provided by GeckoTerminal". The
   receipt file dropped on the page is hashed in the browser and compared with the hash on chain. A proof signed by a
   wallet that holds a Seeker Genesis Token is marked "Signed from a Seeker" (checked with Solana Mobile's
   `@solana-mobile/skr-genesis-token`); a transaction in CostSnap's format that CostSnap's fee key did not pay for is
-  flagged as not written by CostSnap.
+  flagged as not written by CostSnap. The page also says since when CostSnap holds the receipt file; with the private
+  link the owner shares (the one sent to Telegram), it shows the file itself.
 
 ## Install
 
@@ -111,9 +125,13 @@ npm test
 
 Deploy `server/` to Vercel and set the variables from [`.env.example`](.env.example) in the project settings:
 `COINGECKO_API_KEY`, `HELIUS_API_KEY`, `CLAUDE_API_KEY`, `SOLANA_SPONSOR_SECRET` (the fee key; make one with
-`node scripts/new-sponsor.mjs <file>` and send it a little SOL), and optionally `SUPABASE_URL` and
-`SUPABASE_SERVICE_ROLE_KEY` for shared limits (run [`server/supabase/schema.sql`](server/supabase/schema.sql) once in
-the Supabase SQL editor first).
+`node scripts/new-sponsor.mjs <file>` and send it a little SOL), and `SUPABASE_URL` with `SUPABASE_SERVICE_ROLE_KEY`
+for receipt files, the proof index, the activity log, accounts and shared limits (apply
+[`server/supabase/schema.sql`](server/supabase/schema.sql) with `node scripts/migrate.mjs <env file>`, which needs
+`SUPABASE_DB_URL`, or paste it into the SQL editor). Optional: `TELEGRAM_BOT_TOKEN` for the bot (it sets its own
+webhook), and `DIDIT_API_KEY`, `DIDIT_WORKFLOW_ID`, `DIDIT_WEBHOOK_SECRET` (and `DIDIT_TEST_MODE=1` with sandbox keys)
+for identity checks, with the Didit webhook pointed at `/api/identity/webhook`. `node scripts/push-env.mjs <env file>`
+copies a local env file into the linked Vercel project without printing any value.
 
 ## How well it works
 
@@ -124,8 +142,11 @@ the Supabase SQL editor first).
 - **Matching** is tested on the cases that break naive matchers: a card or network fee included in the paid amount, two
   payments of a similar amount minutes apart (nothing is preselected; you choose), a receipt in another currency than the
   payment (EUR receipt paid in USDC, UAH receipt paid in SOL), and the receipt's time zone (the same wall-clock time in
-  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 234 server tests and
-  34 app tests.
+  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 486 server tests (and 12
+  more that run against a local Supabase) and 189 app tests.
+- **The whole v3 path** (sign-in, account, Telegram link, ID check start, test-mode match, upload, the refusal to write
+  a proof before the file is held, the proof, history, the file link, export, and another wallet being refused) was
+  run against production with a throwaway wallet: 16 of 16 checks passed.
 - **The judge path** runs end to end on an Android emulator with the Mobile Wallet Adapter test wallet: sample, connect,
   match, sign, proof (`mobile/e2e/sample-path.sh`, 11 checks).
 - **Reading** was checked on made-up SAMPLE receipts (a PDF and a photo-like PNG): right date, time, total, currency and
@@ -133,11 +154,12 @@ the Supabase SQL editor first).
 
 ## Privacy and limits
 
-- The receipt never leaves the phone except as a copy sent once for reading (a downscaled photo, or the PDF as it
-  is); the server does not store it or log it. Only its SHA-256 goes on chain. The merchant name is not written on
-  chain. On the phone only the receipt in hand is kept (earlier receipts and the copies the camera, the picker and
-  resizing leave in the cache are deleted), and the app's data is left out of Android cloud backups and of transfers
-  to a new phone.
+- Only the receipt's SHA-256 goes on chain; the merchant name is not written on chain. The receipt file itself is kept
+  privately by CostSnap (Supabase storage in Frankfurt) from the moment of the proof, as the proof's evidence, together
+  with the activity log; both are kept for five years. Only the wallet's owner (signed in) and whoever the owner gives
+  the private link can see the file. A copy is also sent once for reading (a downscaled photo, or the PDF as it is).
+  On the phone only the receipt in hand is kept, and the app's data is left out of Android cloud backups and of
+  transfers to a new phone. The privacy page lists everything that is kept.
 - The receipt is read by Claude (`claude-haiku-5-5`, Anthropic). Only the date, time, total, currency and merchant are
   extracted; buyer names and card numbers are not.
 - A proof is public by design and permanent: it links your wallet to the receipt's total, date, time and time zone,
@@ -156,7 +178,8 @@ the Supabase SQL editor first).
 ## What was built when
 
 - The first commit is the untouched official template (`npx solana-mobile@latest create`, `expo-kit-minimal`).
-- Everything else was built during the hackathon, from 12 December 2026.
+- Everything else was built during the hackathon, from 12 December 2026; receipt escrow, the activity log, accounts,
+  delivery, export and identity checks were added on 13 and 14 December.
 - Reused from the same author's earlier projects, with changes: the APK build script and release signing plugin (Vouch),
   the CoinGecko client patterns, cache and receipt-reading approach (Wickcheck).
 
@@ -165,5 +188,5 @@ the Supabase SQL editor first).
 | Path | What |
 | --- | --- |
 | `mobile/` | The Android app (Expo SDK 58, React Native 0.88). `src/design` holds the screens and theme. |
-| `server/` | Next.js server for Vercel: `/api/read`, `/api/match`, `/api/attest`, the proof page `/p/<signature>`. |
+| `server/` | Next.js server for Vercel: reading, matching, proofs (`/api/read`, `/api/match`, `/api/receipt/upload`, `/api/attest`), accounts (`/api/auth/*`, `/api/me`, `/api/proofs`, `/api/proof/*`, `/api/export`), Telegram and identity webhooks, the proof page `/p/<signature>`. `server/supabase/schema.sql` is the database. |
 | `research/stage0/` | The probes behind the design decisions (what the APIs really return). |

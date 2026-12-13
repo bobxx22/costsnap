@@ -2,7 +2,7 @@
  * ProofScreen — Sealed onchain expense proof (Thermal Seal).
  * Celebrates finality with a crisp proof stamp + success haptic, displays
  * locked fiat valuation, rate granularity, CoinGecko attribution, expandable
- * SHA-256 receipt hash, Solana explorer link, and Share / Copy actions.
+ * SHA-256 receipt hash, Solana explorer link, and Share / Copy actions, then Email / Send to Telegram delivery.
  */
 
 import React, { useEffect, useRef, useState } from "react";
@@ -12,8 +12,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ProofScreenProps } from "../contract";
 import { HeroAmount, InlineAmount } from "../components/AmountText";
 import { Button } from "../components/Button";
+import { ErrorBanner } from "../components/ErrorBanner";
 import { GranularityBadge } from "../components/GranularityBadge";
-import { CheckIcon, CopyIcon, ExternalLinkIcon, ShareIcon } from "../components/Icons";
+import {
+  CheckIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  MailIcon,
+  SendIcon,
+  ShareIcon,
+  ShieldCheckIcon,
+} from "../components/Icons";
 import { PressableScale } from "../components/PressableScale";
 import { ReceiptSlip, ReceiptTearLine } from "../components/ReceiptSlip";
 import { SampleBadge } from "../components/SampleBadge";
@@ -36,6 +45,10 @@ export function ProofScreen({
   onCopyLink,
   onOpenExplorer,
   onDone,
+  onEmail,
+  onSendTelegram,
+  delivery,
+  deliveryError,
 }: ProofScreenProps) {
   const insets = useSafeAreaInsets();
   const [copied, setCopied] = useState(false);
@@ -70,6 +83,11 @@ export function ProofScreen({
     void Haptics.selectionAsync().catch(() => {});
     setShowFullHash((prev) => !prev);
   };
+
+  const isEmailing = delivery === "emailing";
+  const isSendingTelegram = delivery === "sending_telegram";
+  const sentTelegram = delivery === "sent_telegram";
+  const telegramLabel = isSendingTelegram ? "Sending…" : sentTelegram ? "Sent to Telegram" : "Send to Telegram";
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
@@ -175,6 +193,13 @@ export function ProofScreen({
               </Text>
             </PressableScale>
 
+            {proof.fileStored === true ? (
+              <View style={styles.fileHeld}>
+                <ShieldCheckIcon size={16} color={theme.colors.accentGreen} />
+                <Text style={styles.fileHeldText}>Receipt file held by CostSnap</Text>
+              </View>
+            ) : null}
+
             <View style={styles.verifyBox}>
               <Text style={styles.verifyLabel}>Public verification link</Text>
               <Text style={styles.verifyUrl} selectable numberOfLines={2}>
@@ -191,6 +216,8 @@ export function ProofScreen({
           { paddingBottom: Math.max(insets.bottom, theme.space.md) },
         ]}
       >
+        {deliveryError ? <ErrorBanner error={deliveryError} /> : null}
+
         <Button
           label="Share verification link"
           onPress={onShare}
@@ -221,6 +248,43 @@ export function ProofScreen({
             compact
             style={styles.halfBtn}
           />
+        </View>
+
+        <View style={styles.secondaryRow}>
+          <Button
+            label={isEmailing ? "Opening email…" : "Email"}
+            onPress={onEmail}
+            variant="secondary"
+            compact
+            loading={isEmailing}
+            accessibilityLabel={isEmailing ? "Opening email" : "Email the proof"}
+            icon={<MailIcon size={16} color={theme.colors.textPrimary} />}
+            style={styles.halfBtn}
+          />
+          {onSendTelegram ? (
+            <Button
+              label={telegramLabel}
+              onPress={onSendTelegram}
+              variant="secondary"
+              compact
+              loading={isSendingTelegram}
+              accessibilityLabel={
+                isSendingTelegram
+                  ? "Sending the proof to Telegram"
+                  : sentTelegram
+                    ? "Sent to Telegram. Send the proof again"
+                    : "Send the proof to Telegram"
+              }
+              icon={
+                sentTelegram ? (
+                  <CheckIcon size={16} color={theme.colors.accentGreen} />
+                ) : (
+                  <SendIcon size={16} color={theme.colors.textPrimary} />
+                )
+              }
+              style={styles.halfBtn}
+            />
+          ) : null}
         </View>
       </View>
     </View>
@@ -408,6 +472,19 @@ const styles = StyleSheet.create({
     fontFamily: theme.fonts.monoRegular,
     fontSize: theme.type.caption.fontSize,
     lineHeight: 17,
+    color: theme.colors.textSecondary,
+  },
+  fileHeld: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.space.xs,
+  },
+  fileHeldText: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: theme.fonts.sansMedium,
+    fontSize: theme.type.caption.fontSize,
+    lineHeight: theme.type.caption.lineHeight,
     color: theme.colors.textSecondary,
   },
   verifyBox: {

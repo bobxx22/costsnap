@@ -246,3 +246,33 @@ export function ShieldCheckIcon({ size = 20, color = theme.colors.textOnAccent }
     </Svg>
   );
 }
+
+export function MailIcon({ size = 18, color = theme.colors.textPrimary }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect x={3} y={5.5} width={18} height={13} rx={2.25} stroke={color} strokeWidth={1.85} />
+      <Path
+        d="M4 7.5l8 5.5 8-5.5"
+        stroke={color}
+        strokeWidth={1.85}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+/** Paper plane, for sending to a linked chat. */
+export function SendIcon({ size = 18, color = theme.colors.textPrimary }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M20.5 3.5L10 14M20.5 3.5l-6.5 17-4-6.5-6.5-4 17-6.5Z"
+        stroke={color}
+        strokeWidth={1.85}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}

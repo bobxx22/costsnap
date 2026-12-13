@@ -1,5 +1,6 @@
 /**
  * Wallet status header pill: disconnected / connecting / connected ("7xKX…gAsU").
+ * When connected, a small chevron shows that the pill opens something (Settings on Home); it never disconnects.
  */
 
 import React from "react";
@@ -7,15 +8,17 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import type { WalletState } from "../contract";
 import { theme } from "../theme";
 import { shortenMiddle } from "../utils/format";
-import { WalletIcon } from "./Icons";
+import { ChevronRightIcon, WalletIcon } from "./Icons";
 import { PressableScale } from "./PressableScale";
 
 export interface WalletPillProps {
   wallet: WalletState;
   onPress: () => void;
+  /** What a tap does, read out by screen readers, e.g. "Opens settings". */
+  accessibilityHint?: string;
 }
 
-export function WalletPill({ wallet, onPress }: WalletPillProps) {
+export function WalletPill({ wallet, onPress, accessibilityHint }: WalletPillProps) {
   const isConnected = wallet.status === "connected";
   const isConnecting = wallet.status === "connecting";
 
@@ -37,6 +40,7 @@ export function WalletPill({ wallet, onPress }: WalletPillProps) {
             ? "Connecting wallet"
             : "Connect Solana wallet"
       }
+      accessibilityHint={accessibilityHint}
       contentStyle={[
         styles.pill,
         isConnected && styles.pillConnected,
@@ -59,6 +63,11 @@ export function WalletPill({ wallet, onPress }: WalletPillProps) {
       >
         {displayLabel}
       </Text>
+      {isConnected ? (
+        <View style={styles.chevron}>
+          <ChevronRightIcon size={13} color={theme.colors.textMuted} />
+        </View>
+      ) : null}
     </PressableScale>
   );
 }
@@ -105,5 +114,8 @@ const styles = StyleSheet.create({
   },
   labelSans: {
     fontFamily: theme.fonts.sansSemiBold,
+  },
+  chevron: {
+    marginLeft: -3,
   },
 });

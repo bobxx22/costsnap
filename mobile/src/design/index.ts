@@ -13,6 +13,7 @@ export { MatchScreen } from "./screens/MatchScreen";
 export { ResultScreen } from "./screens/ResultScreen";
 export { ProofScreen } from "./screens/ProofScreen";
 export { HistoryScreen } from "./screens/HistoryScreen";
+export { SettingsScreen } from "./screens/SettingsScreen";
 
 export { Gallery } from "./preview/Gallery";
 

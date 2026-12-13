@@ -1,7 +1,7 @@
 /**
  * HistoryScreen — Signed proof archive (Thermal Seal).
  * Renders an inviting empty slip when no proofs exist, or a virtualized
- * FlatList for smooth scrolling across large histories.
+ * FlatList for smooth scrolling across large histories. Reached from Home and Settings; the header goes back.
  */
 
 import React, { useCallback } from "react";
@@ -15,18 +15,20 @@ import { ChevronRightIcon, ReceiptIcon, ScanReticleIcon } from "../components/Ic
 import { PressableScale } from "../components/PressableScale";
 import { ReceiptSlip } from "../components/ReceiptSlip";
 import { SampleBadge } from "../components/SampleBadge";
+import { ScreenHeader } from "../components/ScreenHeader";
 import { theme } from "../theme";
 import {
   displayMerchant,
   formatFiat,
+  formatProofCount,
   formatReadableDate,
   formatTokenAmount,
   isSampleReceipt,
 } from "../utils/format";
 
-export function HistoryScreen({ proofs, onOpenProof, onScan }: HistoryScreenProps) {
+export function HistoryScreen({ proofs, onOpenProof, onScan, onBack }: HistoryScreenProps) {
   const insets = useSafeAreaInsets();
-  const countLabel = proofs.length === 1 ? "1 proof" : `${proofs.length} proofs`;
+  const countLabel = formatProofCount(proofs.length);
 
   const renderItem: ListRenderItem<Proof> = useCallback(
     ({ item }) => {
@@ -75,9 +77,12 @@ export function HistoryScreen({ proofs, onOpenProof, onScan }: HistoryScreenProp
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Proof history</Text>
-        <Text style={styles.count}>{countLabel}</Text>
+      <View style={styles.headerWrap}>
+        <ScreenHeader
+          title="Proof history"
+          leftAction={{ kind: "back", onPress: onBack }}
+          rightSlot={<Text style={styles.count}>{countLabel}</Text>}
+        />
       </View>
 
       {proofs.length === 0 ? (
@@ -136,19 +141,8 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: theme.colors.bg,
   },
-  header: {
-    minHeight: theme.sizes.headerHeight,
+  headerWrap: {
     paddingHorizontal: theme.space.md,
-    flexDirection: "row",
-    alignItems: "baseline",
-    justifyContent: "space-between",
-    gap: theme.space.sm,
-  },
-  title: {
-    fontFamily: theme.fonts.sansBold,
-    fontSize: 22,
-    letterSpacing: -0.5,
-    color: theme.colors.textPrimary,
   },
   count: {
     fontFamily: theme.fonts.monoRegular,

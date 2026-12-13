@@ -72,6 +72,32 @@ export function shortenMiddle(value: string, head = 4, tail = 4): string {
   return `${clean.slice(0, head)}…${clean.slice(-tail)}`;
 }
 
+/** Whole count with grouping separators, e.g. 123456 -> "123,456" (0 for anything that is not a number). */
+export function formatCount(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  const whole = Math.max(0, Math.round(value));
+  try {
+    return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(whole);
+  } catch {
+    return String(whole);
+  }
+}
+
+/** "1 proof", "12 proofs", "1,204 proofs". */
+export function formatProofCount(value: number): string {
+  return `${formatCount(value)} ${Math.round(value) === 1 ? "proof" : "proofs"}`;
+}
+
+/** A Solana transaction signature as pasted: 64 to 90 base58 characters (no 0, O, I or l), spaces around ignored. */
+export function isTransactionSignature(value: string): boolean {
+  return /^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(value.trim());
+}
+
+/** A loose shape check of an email address (name, @, a domain with a dot, no spaces), only for a hint. */
+export function looksLikeEmail(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
 /** Human-readable granularity text — never implies higher precision than the bucket. */
 export function granularityLabel(granularity: Granularity): string {
   switch (granularity) {

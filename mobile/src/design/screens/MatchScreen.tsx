@@ -2,17 +2,18 @@
  * MatchScreen — Matches the receipt against outgoing wallet payments.
  * States: loading, ready (Strong match or Possible-only caution), empty, error.
  * Shows match confidence strictly in plain words, never raw numeric scores.
+ * A quiet row lets the person paste the payment's transaction signature instead of searching around the receipt time.
  */
 
-import React from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useState } from "react";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import type { MatchCandidate, MatchScreenProps } from "../contract";
 import { InlineAmount } from "../components/AmountText";
 import { Button } from "../components/Button";
 import { ErrorBanner } from "../components/ErrorBanner";
-import { AlertIcon, CheckIcon, ReceiptIcon } from "../components/Icons";
+import { AlertIcon, CheckIcon, ChevronRightIcon, CloseIcon, ReceiptIcon } from "../components/Icons";
 import { PressableScale } from "../components/PressableScale";
 import { ReceiptSlip } from "../components/ReceiptSlip";
 import { SampleBadge } from "../components/SampleBadge";
@@ -27,6 +28,7 @@ import {
   formatZoneCity,
   getMatchTier,
   isSampleReceipt,
+  isTransactionSignature,
   shortenMiddle,
 } from "../utils/format";
 
@@ -116,21 +118,120 @@ function CandidateCard({
   );
 }
 
+/** Paste one payment's transaction signature and look up only that transaction. Opens inline from a quiet row. */
+function SignatureLookup({
+  hasPasted,
+  onUseSignature,
+}: {
+  hasPasted: boolean;
+  onUseSignature: (signature: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const trimmed = draft.trim();
+  const valid = isTransactionSignature(trimmed);
+  const rowLabel = hasPasted
+    ? "Paste another transaction signature"
+    : "Know the payment? Paste its transaction signature";
+
+  const handleSubmit = () => {
+    if (!valid) return;
+    onUseSignature(trimmed);
+    setDraft("");
+    setOpen(false);
+  };
+
+  const handleClose = () => {
+    setDraft("");
+    setOpen(false);
+  };
+
+  if (!open) {
+    return (
+      <PressableScale
+        onPress={() => setOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel={rowLabel}
+        contentStyle={styles.lookupRow}
+      >
+        <Text style={styles.lookupRowText}>{rowLabel}</Text>
+        <ChevronRightIcon size={16} color={theme.colors.textMuted} />
+      </PressableScale>
+    );
+  }
+
+  const hint =
+    trimmed.length === 0
+      ? "Copy it from your wallet's activity or a Solana explorer: 64 to 90 letters and digits."
+      : valid
+        ? null
+        : "This is not a transaction signature yet: it has 64 to 90 letters and digits, without 0, O, I or l.";
+
+  return (
+    <View style={styles.lookupBox}>
+      <View style={styles.lookupHeader}>
+        <Text style={styles.lookupTitle}>Transaction signature</Text>
+        <PressableScale
+          onPress={handleClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close the signature field"
+          contentStyle={styles.lookupClose}
+        >
+          <CloseIcon size={16} color={theme.colors.textSecondary} />
+        </PressableScale>
+      </View>
+      <TextInput
+        value={draft}
+        onChangeText={setDraft}
+        onSubmitEditing={handleSubmit}
+        placeholder="Paste the signature"
+        placeholderTextColor={theme.colors.textMuted}
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoComplete="off"
+        spellCheck={false}
+        autoFocus
+        multiline={false}
+        numberOfLines={1}
+        returnKeyType="search"
+        accessibilityLabel="Transaction signature"
+        style={styles.lookupInput}
+      />
+      {hint ? (
+        <Text style={[styles.lookupHint, trimmed.length > 0 && styles.lookupHintWarn]}>{hint}</Text>
+      ) : null}
+      <Button
+        label="Look up"
+        onPress={handleSubmit}
+        disabled={!valid}
+        variant="secondary"
+        compact
+        haptic="light"
+      />
+    </View>
+  );
+}
+
 export function MatchScreen({
   receipt,
   state,
   candidates,
   selectedSignature,
   error,
+  pastedSignature,
   onSelect,
   onConfirm,
   onRetry,
   onBack,
+  onUseSignature,
+  onClearSignature,
 }: MatchScreenProps) {
   const insets = useSafeAreaInsets();
   const isSample = isSampleReceipt(receipt);
   const hasStrongMatch = candidates.some((item) => item.score >= 0.8);
   const canConfirm = state === "ready" && Boolean(selectedSignature);
+  const isPasted = Boolean(pastedSignature);
+  const lookup = <SignatureLookup hasPasted={isPasted} onUseSignature={onUseSignature} />;
 
   const receiptTimeSummary = receipt.time
     ? `${formatReadableDate(receipt.date)} · ${receipt.time} ${formatZoneCity(receipt.timeZone)}`
@@ -170,13 +271,36 @@ export function MatchScreen({
           />
         </View>
 
+        {pastedSignature ? (
+          <View style={styles.pastedNotice}>
+            <View style={styles.pastedCopy}>
+              <Text style={styles.pastedTitle}>Showing the transaction you pasted</Text>
+              <Text style={styles.pastedSignature} numberOfLines={1}>
+                {shortenMiddle(pastedSignature, 8, 8)}
+              </Text>
+            </View>
+            <PressableScale
+              onPress={onClearSignature}
+              accessibilityRole="button"
+              accessibilityLabel="Search around the receipt time"
+              contentStyle={styles.pastedLink}
+            >
+              <Text style={styles.pastedLinkText}>Search around the receipt time</Text>
+            </PressableScale>
+          </View>
+        ) : null}
+
         {state === "loading" ? (
           <ReceiptSlip showSecurityStripe activeSweep style={styles.stateSlip}>
             <View style={styles.loadingBody}>
               <ActivityIndicator size="small" color={theme.colors.accentGreen} />
-              <Text style={styles.stateTitle}>Searching outgoing payments</Text>
+              <Text style={styles.stateTitle}>
+                {isPasted ? "Reading the transaction" : "Searching outgoing payments"}
+              </Text>
               <Text style={styles.stateCopy}>
-                Checking your wallet activity near the receipt time and converting each payment at the market rate nearest it.
+                {isPasted
+                  ? "Reading the transaction you pasted and converting each payment in it at the market rate nearest it."
+                  : "Checking your wallet activity near the receipt time and converting each payment at the market rate nearest it."}
               </Text>
             </View>
           </ReceiptSlip>
@@ -195,6 +319,7 @@ export function MatchScreen({
               variant="secondary"
               compact
             />
+            {lookup}
           </View>
         ) : null}
 
@@ -210,7 +335,9 @@ export function MatchScreen({
                   "No outgoing payment from this wallet was found near that receipt time."}
               </Text>
               <Text style={styles.emptyHint}>
-                Check the receipt date, time zone, or total, then try again.
+                {isPasted
+                  ? "Check that the transaction was sent from the connected wallet, or search around the receipt time."
+                  : "Check the receipt date, time zone, or total, then try again."}
               </Text>
               <View style={styles.emptyActions}>
                 <Button label="Edit receipt details" onPress={onBack} variant="primary" compact />
@@ -219,6 +346,8 @@ export function MatchScreen({
             </View>
           </ReceiptSlip>
         ) : null}
+
+        {state === "empty" ? lookup : null}
 
         {state === "ready" ? (
           <View style={styles.readyWrap}>
@@ -236,9 +365,17 @@ export function MatchScreen({
 
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>
-                {candidates.length === 1 ? "1 candidate found" : `${candidates.length} candidates found`}
+                {isPasted
+                  ? candidates.length === 1
+                    ? "1 payment in this transaction"
+                    : `${candidates.length} payments in this transaction`
+                  : candidates.length === 1
+                    ? "1 candidate found"
+                    : `${candidates.length} candidates found`}
               </Text>
-              <Text style={styles.sectionHint}>Closest first</Text>
+              {!isPasted || candidates.length > 1 ? (
+                <Text style={styles.sectionHint}>{isPasted ? "Best fit first" : "Closest first"}</Text>
+              ) : null}
             </View>
 
             <View style={styles.candidateList}>
@@ -256,6 +393,8 @@ export function MatchScreen({
             <Text style={styles.attribution}>
               Amounts compared using historical market rates by CoinGecko.
             </Text>
+
+            {lookup}
           </View>
         ) : null}
       </ScrollView>
@@ -542,6 +681,110 @@ const styles = StyleSheet.create({
     color: theme.colors.textMuted,
     textAlign: "center",
     marginTop: theme.space.xxs,
+  },
+  pastedNotice: {
+    backgroundColor: theme.colors.accentPurpleDim,
+    borderWidth: 1,
+    borderColor: theme.colors.accentPurpleBorder,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: theme.space.sm + 2,
+    paddingTop: theme.space.sm,
+  },
+  pastedCopy: {
+    gap: 3,
+  },
+  pastedTitle: {
+    fontFamily: theme.fonts.sansSemiBold,
+    fontSize: theme.type.bodySmall.fontSize,
+    lineHeight: theme.type.bodySmall.lineHeight,
+    color: theme.colors.textPrimary,
+  },
+  pastedSignature: {
+    fontFamily: theme.fonts.monoMedium,
+    fontSize: theme.type.monoSmall.fontSize,
+    lineHeight: theme.type.monoSmall.lineHeight,
+    color: theme.colors.textSecondary,
+    fontVariant: ["tabular-nums"],
+  },
+  pastedLink: {
+    minHeight: theme.sizes.touchMin,
+    justifyContent: "center",
+    alignSelf: "flex-start",
+  },
+  pastedLinkText: {
+    fontFamily: theme.fonts.sansSemiBold,
+    fontSize: theme.type.bodySmall.fontSize,
+    color: theme.colors.accentPurpleText,
+  },
+  lookupRow: {
+    minHeight: theme.sizes.touchMin,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.space.sm,
+    paddingHorizontal: theme.space.md,
+    paddingVertical: theme.space.xs,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+  },
+  lookupRowText: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: theme.fonts.sansMedium,
+    fontSize: theme.type.caption.fontSize,
+    lineHeight: 17,
+    color: theme.colors.textSecondary,
+  },
+  lookupBox: {
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    padding: theme.space.md,
+    paddingTop: theme.space.xs,
+    gap: theme.space.sm,
+  },
+  lookupHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.space.sm,
+  },
+  lookupTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: theme.fonts.sansSemiBold,
+    fontSize: theme.type.bodySmall.fontSize,
+    color: theme.colors.textPrimary,
+  },
+  lookupClose: {
+    width: 40,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: -theme.space.xs,
+  },
+  lookupInput: {
+    minHeight: theme.sizes.touchMin,
+    backgroundColor: theme.colors.surfaceInset,
+    borderWidth: 1,
+    borderColor: theme.colors.borderStrong,
+    borderRadius: theme.radius.sm,
+    paddingHorizontal: theme.space.sm + 2,
+    paddingVertical: theme.space.xs + 2,
+    fontFamily: theme.fonts.monoMedium,
+    fontSize: theme.type.monoSmall.fontSize + 1,
+    color: theme.colors.textPrimary,
+  },
+  lookupHint: {
+    fontFamily: theme.fonts.sansRegular,
+    fontSize: theme.type.caption.fontSize,
+    lineHeight: 17,
+    color: theme.colors.textMuted,
+  },
+  lookupHintWarn: {
+    color: theme.colors.warning,
   },
   footer: {
     paddingHorizontal: theme.space.md,

@@ -94,6 +94,9 @@ Motion follows a mechanical, decisive **Thermal Seal** cadence (critically dampe
 - **Price granularity is mandatory:** `GranularityBadge` renders next to every rate (`1-minute price`, `5-minute price`, `Hourly price`, `Daily price`) and visually distinguishes coarse buckets (`hourly`/`daily`) from minute buckets (`1m`/`5m`).
 - **CoinGecko attribution:** Shown clearly alongside rate data (`Price data by CoinGecko`).
 - **No raw match scores:** `MatchCandidate.score` renders strictly as plain words (`Strong match` for `>= 0.8`, `Possible match` for `>= 0.5`, `Low match` below `0.5`). When no strong match exists, the screen prompts the user to verify manually rather than auto-deciding.
-- **Privacy reassurance:** Before signing (`Result`) and on confirmation (`Proof`), the interface states plainly that only the SHA-256 hash goes onchain, never the receipt photo.
+- **Privacy reassurance:** Before signing (`Result`) the interface states plainly what is public on Solana for good (wallet, totals, times, payment, rate and the receipt's SHA-256, never the receipt file) and that CostSnap keeps the receipt file privately as evidence. `Proof` says "Receipt file held by CostSnap" only when the proof's `fileStored` is true.
 - **Sample receipts:** Receipts marked `SAMPLE` render an explicit `SAMPLE` tag.
 - **Plain, direct errors:** No apologies, no judgmental labels about receipts or people, and never silently disabled controls.
+- **Checks are evidence, not verdicts:** The Seeker Genesis Token and the passport or ID check are shown as statuses (icon + words + colour). A passed check is "not a 100% guarantee"; a check made in test mode carries a `Test mode` tag.
+- **Quiet destructive actions:** "Disconnect wallet" is a `dangerGhost` button (red label, no fill) at the end of its section, never the first or a large target; the app confirms it. Tapping the connected wallet chip opens Settings; it never disconnects.
+- **Unavailable, not hidden:** A server feature that is off (`Account.features`) keeps its controls visible but disabled, with "Not available right now" beside them.

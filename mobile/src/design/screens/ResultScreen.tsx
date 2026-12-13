@@ -3,6 +3,7 @@
  * Shows one arm's-length fiat total locked at the rate nearest the payment,
  * explicit granularity + CoinGecko attribution, onchain payment anchor,
  * comparison against day-average / today rates, and signing CTA.
+ * Signing runs "uploading" (the receipt file goes to CostSnap) -> "awaiting_wallet" -> "sending".
  */
 
 import React, { useEffect } from "react";
@@ -42,7 +43,7 @@ export function ResultScreen({
   const insets = useSafeAreaInsets();
   const { receipt, payment, rate, valueInReceiptCurrency, gapToReceipt, ifBookedAt } = valuation;
 
-  const isBusy = signing === "awaiting_wallet" || signing === "sending";
+  const isBusy = signing === "uploading" || signing === "awaiting_wallet" || signing === "sending";
   const isSample = isSampleReceipt(receipt);
   const rateTimeLabel = formatIsoTimeInZone(rate.at, receipt.timeZone);
   const paymentTimeLabel = formatIsoTimeInZone(payment.time, receipt.timeZone);
@@ -65,18 +66,22 @@ export function ResultScreen({
   };
 
   const signButtonLabel =
-    signing === "awaiting_wallet"
-      ? "Confirm in wallet…"
-      : signing === "sending"
-        ? "Writing proof to Solana…"
-        : "Sign proof on Solana";
+    signing === "uploading"
+      ? "Saving the receipt…"
+      : signing === "awaiting_wallet"
+        ? "Confirm in wallet…"
+        : signing === "sending"
+          ? "Writing proof to Solana…"
+          : "Sign proof on Solana";
 
   const signingHelper =
-    signing === "awaiting_wallet"
-      ? "Approve the signature request in your wallet."
-      : signing === "sending"
-        ? "Submitting receipt hash and locked rate snapshot."
-        : "Public on Solana for good: your wallet, the totals, times, payment, rate and the receipt's SHA-256. Never the photo.";
+    signing === "uploading"
+      ? "Sending the receipt file to CostSnap, where it stays private. Your wallet asks you to sign next."
+      : signing === "awaiting_wallet"
+        ? "Approve the signature request in your wallet."
+        : signing === "sending"
+          ? "Submitting receipt hash and locked rate snapshot."
+          : "Public on Solana for good: your wallet, the totals, times, payment, rate and the receipt's SHA-256. CostSnap keeps the receipt file privately as evidence; it is never public.";
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>

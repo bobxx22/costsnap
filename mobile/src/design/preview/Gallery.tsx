@@ -1,7 +1,9 @@
 /**
  * Interactive preview gallery for CostSnap (Thermal Seal).
- * Renders every screen in every state from CONTRACT.md using mocks.ts,
+ * Renders every screen in every state from contract.ts (v3) using mocks.ts,
  * plus a Demo / Worst-case toggle for break-ui stress testing.
+ * Chips carry test IDs ("gallery-screen-<Screen>", "gallery-variant-<id>", "gallery-dataset-<demo|worst>")
+ * so a test can walk every state.
  */
 
 import React, { useMemo, useState } from "react";
@@ -10,23 +12,33 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type {
   MatchCandidate,
   Proof,
+  ProofScreenProps,
   ReceiptFields,
+  ResultScreenProps,
   UiError,
   Valuation,
   WalletState,
 } from "../contract";
 import {
   candidates as mockCandidates,
+  deliveryError as mockDeliveryError,
   errors as mockErrors,
+  pastedCandidates,
+  pastedSignature,
+  pastedSignatureError,
   paymentSol,
   paymentUsdc,
   proof as mockProof,
   receiptHotelEur,
   receiptKyivDinner,
   receiptUnsure,
+  settingsStates,
   valuation as mockValuation,
   walletConnected,
   walletDisconnected,
+  worstSettingsState,
+  type SettingsState,
+  type SettingsStateId,
 } from "../mocks";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { PressableScale } from "../components/PressableScale";
@@ -38,6 +50,7 @@ import { ProofScreen } from "../screens/ProofScreen";
 import { ReadingScreen } from "../screens/ReadingScreen";
 import { ResultScreen } from "../screens/ResultScreen";
 import { ReviewScreen } from "../screens/ReviewScreen";
+import { SettingsScreen } from "../screens/SettingsScreen";
 import { theme } from "../theme";
 
 type ScreenKey =
@@ -45,6 +58,7 @@ type ScreenKey =
   | "Match"
   | "Review"
   | "Home"
+  | "Settings"
   | "Capture"
   | "Reading"
   | "Proof"
@@ -56,9 +70,29 @@ interface VariantDef {
   label: string;
 }
 
+/** Labels of the Settings states in mocks.ts; the Record type keeps the two lists in step. */
+const SETTINGS_LABELS: Record<SettingsStateId, string> = {
+  signed_out: "Signed out",
+  signing_in: "Signing in",
+  signed_in: "Signed in · Seeker · Passed · Telegram",
+  loading_account: "Loading account",
+  new_account: "New account",
+  identity_pending: "Check pending",
+  identity_in_review: "Check in review",
+  identity_declined: "Check declined",
+  test_mode: "Test mode",
+  features_off: "Features off",
+  busy_export: "Busy export",
+  busy_export_telegram: "Busy export to Telegram",
+  error: "Error",
+  session_expired: "Session expired",
+  notice: "Notice",
+};
+
 const SCREEN_VARIANTS: Record<ScreenKey, VariantDef[]> = {
   Result: [
     { id: "idle", label: "Idle" },
+    { id: "uploading", label: "Saving receipt" },
     { id: "awaiting_wallet", label: "Awaiting wallet" },
     { id: "sending", label: "Sending" },
     { id: "error", label: "Sign rejected" },
@@ -69,6 +103,9 @@ const SCREEN_VARIANTS: Record<ScreenKey, VariantDef[]> = {
     { id: "loading", label: "Loading" },
     { id: "empty", label: "Empty" },
     { id: "error", label: "Error" },
+    { id: "pasted", label: "Pasted signature" },
+    { id: "pasted_loading", label: "Pasted · Loading" },
+    { id: "pasted_error", label: "Pasted · Error" },
   ],
   Review: [
     { id: "confident", label: "Confident" },
@@ -81,6 +118,10 @@ const SCREEN_VARIANTS: Record<ScreenKey, VariantDef[]> = {
     { id: "connected_empty", label: "Connected · Empty" },
     { id: "connected_list", label: "Connected · List" },
   ],
+  Settings: (Object.keys(settingsStates) as SettingsStateId[]).map((id) => ({
+    id,
+    label: SETTINGS_LABELS[id],
+  })),
   Capture: [
     { id: "flash_off", label: "Flash off" },
     { id: "flash_on", label: "Flash on" },
@@ -89,7 +130,15 @@ const SCREEN_VARIANTS: Record<ScreenKey, VariantDef[]> = {
     { id: "running", label: "In progress" },
     { id: "failed", label: "Unreadable receipt" },
   ],
-  Proof: [{ id: "ready", label: "Sealed proof" }],
+  Proof: [
+    { id: "ready", label: "Sealed proof" },
+    { id: "file_stored", label: "File held" },
+    { id: "emailing", label: "Opening email" },
+    { id: "sending_telegram", label: "Sending to Telegram" },
+    { id: "sent_telegram", label: "Sent to Telegram" },
+    { id: "delivery_error", label: "Delivery error" },
+    { id: "no_telegram", label: "No Telegram linked" },
+  ],
   History: [
     { id: "list", label: "With proofs" },
     { id: "empty", label: "Empty" },
@@ -102,6 +151,7 @@ const SCREEN_ORDER: ScreenKey[] = [
   "Match",
   "Review",
   "Home",
+  "Settings",
   "Capture",
   "Reading",
   "Proof",
@@ -191,6 +241,26 @@ const worstNullProof: Proof = {
   },
 };
 
+const worstPastedCandidates: MatchCandidate[] = pastedCandidates.map((candidate) => ({
+  ...candidate,
+  payment: { ...candidate.payment, amount: 29755.79 },
+  reasons: [
+    ...candidate.reasons,
+    "Rate from the hourly bucket because no 1-minute or 5-minute price exists for that time",
+  ],
+}));
+
+const worstDeliveryError: UiError = {
+  ...mockDeliveryError,
+  message:
+    "Telegram did not answer in time while sending the receipt file of 24.8 MB; the proof link was not sent either. Try again in a minute.",
+};
+
+function settingsStateFor(id: string, worst: boolean): SettingsState {
+  const base = settingsStates[id as SettingsStateId] ?? settingsStates.signed_out;
+  return worst ? worstSettingsState(base) : base;
+}
+
 const possibleOnlyCandidates: MatchCandidate[] = [
   {
     payment: paymentSol,
@@ -252,8 +322,17 @@ export function Gallery() {
   const [draftFields, setDraftFields] = useState<ReceiptFields>(receiptKyivDinner);
   const [selectedSig, setSelectedSig] = useState<string | null>(paymentUsdc.signature);
   const [flashState, setFlashState] = useState<"off" | "on">("off");
+  const [settingsEmail, setSettingsEmail] = useState(settingsStates.signed_out.email);
+  const [settingsAutoSend, setSettingsAutoSend] = useState(true);
 
   const variants = SCREEN_VARIANTS[screen];
+
+  /** The email field and the Telegram switch are live in the preview; a new state starts from its mock values. */
+  const resetSettingsLocal = (id: string, worst: boolean) => {
+    const state = settingsStateFor(id, worst);
+    setSettingsEmail(state.email);
+    setSettingsAutoSend(state.account?.telegram.autoSend ?? true);
+  };
 
   const handleSelectScreen = (next: ScreenKey) => {
     setScreen(next);
@@ -268,6 +347,9 @@ export function Gallery() {
     if (next === "Match") {
       setSelectedSig(paymentUsdc.signature);
     }
+    if (next === "Settings") {
+      resetSettingsLocal(first.id, worstCase);
+    }
   };
 
   const handleSelectVariant = (nextId: string) => {
@@ -281,7 +363,16 @@ export function Gallery() {
       setFlashState(nextId === "flash_on" ? "on" : "off");
     }
     if (screen === "Match") {
-      setSelectedSig(nextId === "ready_possible" ? paymentSol.signature : paymentUsdc.signature);
+      setSelectedSig(
+        nextId === "ready_possible"
+          ? paymentSol.signature
+          : nextId.startsWith("pasted")
+            ? pastedSignature
+            : paymentUsdc.signature
+      );
+    }
+    if (screen === "Settings") {
+      resetSettingsLocal(nextId, worstCase);
     }
   };
 
@@ -297,14 +388,16 @@ export function Gallery() {
   const renderPreview = () => {
     switch (screen) {
       case "Result": {
-        const signing =
-          variantId === "awaiting_wallet"
-            ? "awaiting_wallet"
-            : variantId === "sending"
-              ? "sending"
-              : variantId === "error"
-                ? "error"
-                : "idle";
+        const signing: ResultScreenProps["signing"] =
+          variantId === "uploading"
+            ? "uploading"
+            : variantId === "awaiting_wallet"
+              ? "awaiting_wallet"
+              : variantId === "sending"
+                ? "sending"
+                : variantId === "error"
+                  ? "error"
+                  : "idle";
         return (
           <ResultScreen
             valuation={activeValuation}
@@ -318,15 +411,22 @@ export function Gallery() {
 
       case "Match": {
         const isPossible = variantId === "ready_possible";
+        const isPasted = variantId.startsWith("pasted");
         const state =
-          variantId === "loading"
+          variantId === "loading" || variantId === "pasted_loading"
             ? "loading"
             : variantId === "empty"
               ? "empty"
-              : variantId === "error"
+              : variantId === "error" || variantId === "pasted_error"
                 ? "error"
                 : "ready";
-        const list = isPossible ? possibleOnlyCandidates : mockCandidates;
+        const list = isPasted
+          ? worstCase
+            ? worstPastedCandidates
+            : pastedCandidates
+          : isPossible
+            ? possibleOnlyCandidates
+            : mockCandidates;
         return (
           <MatchScreen
             receipt={worstCase ? worstReceipt : receiptKyivDinner}
@@ -336,10 +436,13 @@ export function Gallery() {
             error={
               state === "empty"
                 ? mockErrors.no_payments
-                : state === "error"
-                  ? mockErrors.rate_unavailable
-                  : null
+                : variantId === "pasted_error"
+                  ? pastedSignatureError
+                  : state === "error"
+                    ? mockErrors.rate_unavailable
+                    : null
             }
+            pastedSignature={isPasted ? pastedSignature : null}
             onSelect={(sig) => {
               setSelectedSig(sig);
               setLastAction(`onSelect(${sig.slice(0, 8)}…)`);
@@ -347,6 +450,8 @@ export function Gallery() {
             onConfirm={log("onConfirm")}
             onRetry={log("onRetry")}
             onBack={log("onBack")}
+            onUseSignature={(sig) => setLastAction(`onUseSignature(${sig.slice(0, 8)}…${sig.slice(-4)})`)}
+            onClearSignature={log("onClearSignature")}
           />
         );
       }
@@ -378,9 +483,45 @@ export function Gallery() {
             wallet={wallet}
             recentProofs={recent}
             onConnect={log("onConnect")}
+            onOpenSettings={log("onOpenSettings")}
+            onOpenHistory={log("onOpenHistory")}
             onScan={log("onScan")}
             onTrySample={log("onTrySample")}
             onOpenProof={(id) => setLastAction(`onOpenProof(${id})`)}
+          />
+        );
+      }
+
+      case "Settings": {
+        const state = settingsStateFor(variantId, worstCase);
+        const account = state.account
+          ? { ...state.account, telegram: { ...state.account.telegram, autoSend: settingsAutoSend } }
+          : null;
+        return (
+          <SettingsScreen
+            {...state}
+            account={account}
+            email={settingsEmail}
+            onBack={log("onBack")}
+            onSignIn={log("onSignIn")}
+            onRefresh={log("onRefresh")}
+            onDisconnect={log("onDisconnect")}
+            onVerifyIdentity={log("onVerifyIdentity")}
+            onLinkTelegram={log("onLinkTelegram")}
+            onUnlinkTelegram={log("onUnlinkTelegram")}
+            onToggleTelegramAutoSend={(next) => {
+              setSettingsAutoSend(next);
+              setLastAction(`onToggleTelegramAutoSend(${next})`);
+            }}
+            onChangeEmail={(next) => {
+              setSettingsEmail(next);
+              setLastAction(`onChangeEmail(${next || "empty"})`);
+            }}
+            onExport={log("onExport")}
+            onExportToTelegram={log("onExportToTelegram")}
+            onOpenHistory={log("onOpenHistory")}
+            onOpenPrivacy={log("onOpenPrivacy")}
+            onOpenTerms={log("onOpenTerms")}
           />
         );
       }
@@ -426,16 +567,36 @@ export function Gallery() {
         );
       }
 
-      case "Proof":
+      case "Proof": {
+        // "Sealed proof" is a proof from before receipt escrow; every later state holds the receipt file.
+        const proof: Proof =
+          variantId === "ready"
+            ? activeProof
+            : { ...activeProof, signer: walletConnected.address ?? undefined, fileStored: true };
+        const delivery: ProofScreenProps["delivery"] =
+          variantId === "emailing"
+            ? "emailing"
+            : variantId === "sending_telegram"
+              ? "sending_telegram"
+              : variantId === "sent_telegram"
+                ? "sent_telegram"
+                : "idle";
         return (
           <ProofScreen
-            proof={activeProof}
+            proof={proof}
             onShare={log("onShare")}
             onCopyLink={log("onCopyLink")}
             onOpenExplorer={log("onOpenExplorer")}
             onDone={log("onDone")}
+            onEmail={log("onEmail")}
+            onSendTelegram={variantId === "no_telegram" ? null : log("onSendTelegram")}
+            delivery={delivery}
+            deliveryError={
+              variantId === "delivery_error" ? (worstCase ? worstDeliveryError : mockDeliveryError) : null
+            }
           />
         );
+      }
 
       case "History":
         return (
@@ -443,6 +604,7 @@ export function Gallery() {
             proofs={variantId === "empty" ? [] : activeProofList}
             onOpenProof={(id) => setLastAction(`onOpenProof(${id})`)}
             onScan={log("onScan")}
+            onBack={log("onBack")}
           />
         );
 
@@ -477,18 +639,22 @@ export function Gallery() {
           <Text style={styles.chromeTitle}>CostSnap Gallery</Text>
           <View style={styles.datasetSwitch}>
             <PressableScale
+              testID="gallery-dataset-demo"
               onPress={() => {
                 setWorstCase(false);
                 if (screen === "Review") setDraftFields(receiptKyivDinner);
+                if (screen === "Settings") resetSettingsLocal(variantId, false);
               }}
               contentStyle={[styles.switchPill, !worstCase && styles.switchPillActive]}
             >
               <Text style={[styles.switchText, !worstCase && styles.switchTextActive]}>Demo</Text>
             </PressableScale>
             <PressableScale
+              testID="gallery-dataset-worst"
               onPress={() => {
                 setWorstCase(true);
                 if (screen === "Review") setDraftFields(worstReceipt);
+                if (screen === "Settings") resetSettingsLocal(variantId, true);
               }}
               contentStyle={[styles.switchPill, worstCase && styles.switchPillWorst]}
             >
@@ -508,6 +674,7 @@ export function Gallery() {
             return (
               <PressableScale
                 key={key}
+                testID={`gallery-screen-${key}`}
                 onPress={() => handleSelectScreen(key)}
                 contentStyle={[styles.tabChip, active && styles.tabChipActive]}
               >
@@ -529,6 +696,7 @@ export function Gallery() {
               return (
                 <PressableScale
                   key={v.id}
+                  testID={`gallery-variant-${v.id}`}
                   onPress={() => handleSelectVariant(v.id)}
                   contentStyle={[styles.varChip, active && styles.varChipActive]}
                 >

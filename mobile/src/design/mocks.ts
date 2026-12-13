@@ -3,12 +3,24 @@
  * All values are made up for the demo; every receipt is marked SAMPLE in the UI.
  */
 
-import type { MatchCandidate, Payment, Proof, ReceiptFields, UiError, Valuation, WalletState } from "./contract";
+import type {
+  Account,
+  MatchCandidate,
+  Payment,
+  Proof,
+  ReceiptFields,
+  SettingsScreenProps,
+  UiError,
+  Valuation,
+  WalletState,
+} from "./contract";
+
+const DEMO_WALLET = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
 
 export const walletDisconnected: WalletState = { status: "disconnected", address: null, label: null };
 export const walletConnected: WalletState = {
   status: "connected",
-  address: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+  address: DEMO_WALLET,
   label: "7xKX…gAsU",
 };
 
@@ -120,3 +132,198 @@ export const errors: Record<UiError["kind"], UiError> = {
   limit: { kind: "limit", message: "Daily limit reached. Try again tomorrow.", retryable: false },
   unknown: { kind: "unknown", message: "Something went wrong. Try again.", retryable: true },
 };
+
+/* ---------- v3: receipt escrow, pasted signature, delivery, accounts, settings ---------- */
+
+/** A proof whose receipt file CostSnap holds. */
+export const proofStored: Proof = { ...proof, signer: DEMO_WALLET, fileStored: true };
+
+export const deliveryError: UiError = {
+  kind: "network",
+  message: "Telegram could not be reached. Try again in a minute.",
+  retryable: true,
+};
+
+/** A transaction signature the person pasted (88 base58 characters) and the one payment in it. */
+export const pastedSignature =
+  "5hJm7Ue2nTr1wPk7sLcV3yBd9fMzA4aX6oQ2iE8tR5wS1vU3xZ7bC9dFrgH2jK4LM6nP8qRVsT2uV4wX6yZ8aBcD";
+
+export const pastedCandidates: MatchCandidate[] = [
+  {
+    payment: {
+      ...paymentUsdc,
+      signature: pastedSignature,
+      time: "2026-12-10T19:16:05Z",
+      explorerUrl: `https://explorer.solana.com/tx/${pastedSignature}`,
+    },
+    score: 0.88,
+    reasons: [
+      "Chosen by its transaction signature",
+      "2 min after the receipt time",
+      "Amount within 0.3% at that minute's rate",
+    ],
+  },
+];
+
+export const pastedSignatureError: UiError = {
+  kind: "no_payments",
+  message: "This transaction sent no USDC, USDT, SOL or SKR from the connected wallet.",
+  retryable: false,
+};
+
+const allFeatures: Account["features"] = { storage: true, telegram: true, identity: true };
+
+/** Signed in: Seeker Genesis Token, a passed passport or ID check, Telegram linked. */
+export const accountSignedIn: Account = {
+  wallet: DEMO_WALLET,
+  seeker: { member: 1234 },
+  identity: { status: "approved", testMode: false, updatedAt: "2026-12-11T09:42:00Z" },
+  telegram: { linked: true, username: "@costsnap_demo", autoSend: true },
+  proofCount: 12,
+  features: allFeatures,
+};
+
+/** Signed in for the first time: nothing checked or linked, no proofs held yet. */
+export const accountNew: Account = {
+  wallet: DEMO_WALLET,
+  seeker: null,
+  identity: { status: "none", testMode: false, updatedAt: null },
+  telegram: { linked: false, username: null, autoSend: true },
+  proofCount: 0,
+  features: allFeatures,
+};
+
+export const accountIdentityPending: Account = {
+  ...accountNew,
+  proofCount: 3,
+  identity: { status: "pending", testMode: false, updatedAt: "2026-12-13T10:05:00Z" },
+};
+
+export const accountIdentityInReview: Account = {
+  ...accountSignedIn,
+  identity: { status: "in_review", testMode: false, updatedAt: "2026-12-13T10:12:00Z" },
+};
+
+export const accountIdentityDeclined: Account = {
+  ...accountSignedIn,
+  telegram: { linked: false, username: null, autoSend: true },
+  identity: { status: "declined", testMode: false, updatedAt: "2026-12-12T16:30:00Z" },
+};
+
+export const accountTestMode: Account = {
+  ...accountSignedIn,
+  identity: { status: "approved", testMode: true, updatedAt: "2026-12-13T09:00:00Z" },
+};
+
+/**
+ * The server runs without its database: storage, Telegram and identity checks show as unavailable and it counts
+ * no proofs. The Seeker check reads the chain, so it still works.
+ */
+export const accountFeaturesOff: Account = {
+  ...accountNew,
+  seeker: { member: 1234 },
+  features: { storage: false, telegram: false, identity: false },
+};
+
+/** Everything SettingsScreen shows; the caller adds the callbacks. */
+export type SettingsState = Pick<
+  SettingsScreenProps,
+  "wallet" | "account" | "session" | "deviceLabel" | "email" | "appVersion" | "busy" | "error" | "notice"
+>;
+
+export type SettingsStateId =
+  | "signed_out"
+  | "signing_in"
+  | "signed_in"
+  | "loading_account"
+  | "new_account"
+  | "identity_pending"
+  | "identity_in_review"
+  | "identity_declined"
+  | "test_mode"
+  | "features_off"
+  | "busy_export"
+  | "busy_export_telegram"
+  | "error"
+  | "session_expired"
+  | "notice";
+
+const settingsSignedOut: SettingsState = {
+  wallet: walletConnected,
+  account: null,
+  session: "signed_out",
+  deviceLabel: "Solana Mobile Seeker",
+  email: "",
+  appVersion: "1.1.0 (2)",
+  busy: null,
+  error: null,
+  notice: null,
+};
+
+const settingsSignedIn: SettingsState = {
+  ...settingsSignedOut,
+  session: "signed_in",
+  account: accountSignedIn,
+  email: "books@example.com",
+};
+
+/** Every Settings state the gallery and the tests render. */
+export const settingsStates: Record<SettingsStateId, SettingsState> = {
+  signed_out: settingsSignedOut,
+  signing_in: { ...settingsSignedOut, session: "signing_in" },
+  signed_in: settingsSignedIn,
+  loading_account: { ...settingsSignedIn, account: null, busy: "refresh" },
+  new_account: { ...settingsSignedIn, account: accountNew, email: "", deviceLabel: "Android emulator" },
+  identity_pending: { ...settingsSignedIn, account: accountIdentityPending },
+  identity_in_review: { ...settingsSignedIn, account: accountIdentityInReview },
+  identity_declined: { ...settingsSignedIn, account: accountIdentityDeclined },
+  test_mode: { ...settingsSignedIn, account: accountTestMode, deviceLabel: "Android emulator" },
+  features_off: { ...settingsSignedIn, account: accountFeaturesOff },
+  busy_export: { ...settingsSignedIn, busy: "export" },
+  busy_export_telegram: { ...settingsSignedIn, busy: "export_telegram" },
+  error: {
+    ...settingsSignedIn,
+    error: { kind: "network", message: "No connection, so the export was not made. Try again.", retryable: true },
+  },
+  session_expired: {
+    ...settingsSignedOut,
+    email: "books@example.com",
+    error: { kind: "unknown", message: "Sign in with your wallet again.", retryable: false },
+  },
+  notice: { ...settingsSignedIn, notice: "Sent to Telegram" },
+};
+
+/** The same Settings state with the longest values the screen must survive (the gallery's Worst case). */
+export function worstSettingsState(state: SettingsState): SettingsState {
+  const account: Account | null = state.account
+    ? {
+        ...state.account,
+        seeker: state.account.seeker ? { member: 987654321 } : null,
+        telegram: {
+          ...state.account.telegram,
+          username: state.account.telegram.linked ? "@an_unusually_long_telegram_name" : null,
+        },
+        proofCount: state.account.proofCount > 0 ? 123456 : 0,
+      }
+    : null;
+  return {
+    ...state,
+    account,
+    wallet: state.wallet.address
+      ? { ...state.wallet, address: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", label: "9xQe…VFin" }
+      : state.wallet,
+    deviceLabel: "Solana Mobile Seeker (Android 16, build SKR.2026.12.13, developer options on)",
+    email: state.email ? "accounts.payable.department+costsnap-receipts@very-long-company-domain.example.com" : "",
+    appVersion: "1.1.0 (versionCode 2) development build 2026-12-13T16:45Z",
+    error: state.error
+      ? {
+          ...state.error,
+          message:
+            "The export of 123,456 proofs and their receipt files was not finished because the connection dropped twice. Try again on Wi-Fi.",
+        }
+      : null,
+    notice: state.notice
+      ? "The export of 123,456 proofs is on its way to the linked Telegram chat as a document; large files can take a few minutes."
+      : null,
+  };
+}

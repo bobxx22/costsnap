@@ -1,6 +1,8 @@
 /**
- * Primary, secondary, and ghost action buttons.
+ * Primary, secondary, ghost, and danger action buttons.
  * Enforces >= 48dp Android touch height, crisp contrast, and tactile scale feedback.
+ * `dangerGhost` is the quiet destructive action (red label, no fill): placed at the end of its section, never as
+ * the first or a large target, and always confirmed by the app.
  */
 
 import React, { type ReactNode } from "react";
@@ -9,7 +11,7 @@ import * as Haptics from "expo-haptics";
 import { theme } from "../theme";
 import { PressableScale } from "./PressableScale";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "dangerGhost";
 
 export interface ButtonProps {
   label: string;
@@ -57,6 +59,7 @@ export function Button({
     variant === "secondary" && styles.secondary,
     variant === "ghost" && styles.ghost,
     variant === "danger" && styles.danger,
+    variant === "dangerGhost" && styles.ghost,
     isDisabled && styles.disabled,
   ];
 
@@ -65,7 +68,7 @@ export function Button({
     variant === "primary" && styles.labelPrimary,
     variant === "secondary" && styles.labelSecondary,
     variant === "ghost" && styles.labelGhost,
-    variant === "danger" && styles.labelDanger,
+    (variant === "danger" || variant === "dangerGhost") && styles.labelDanger,
   ];
 
   const spinnerColor = variant === "primary" ? theme.colors.textOnAccent : theme.colors.textPrimary;

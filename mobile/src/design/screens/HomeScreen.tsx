@@ -2,6 +2,7 @@
  * HomeScreen — First screen of CostSnap (Thermal Seal).
  * One main action inside the hero receipt slip, prominent judge path
  * ("Try with a sample receipt"), wallet status chip, and recent proofs list.
+ * The connected wallet chip opens Settings (it never disconnects); "All proofs" opens the history.
  */
 
 import React from "react";
@@ -77,6 +78,8 @@ export function HomeScreen({
   wallet,
   recentProofs,
   onConnect,
+  onOpenSettings,
+  onOpenHistory,
   onScan,
   onTrySample,
   onOpenProof,
@@ -96,7 +99,11 @@ export function HomeScreen({
           <CostSnapMark size={24} />
           <Text style={styles.brandName}>CostSnap</Text>
         </View>
-        <WalletPill wallet={wallet} onPress={onConnect} />
+        <WalletPill
+          wallet={wallet}
+          onPress={isConnected ? onOpenSettings : onConnect}
+          accessibilityHint={isConnected ? "Opens settings" : undefined}
+        />
       </View>
 
       <ScrollView
@@ -157,10 +164,22 @@ export function HomeScreen({
         {/* Recent Proofs Section */}
         <View style={styles.recentSection}>
           <View style={styles.recentHeader}>
-            <Text style={styles.recentTitle}>Recent proofs</Text>
-            {recentProofs.length > 0 ? (
-              <Text style={styles.recentCount}>{proofCountText}</Text>
-            ) : null}
+            <View style={styles.recentTitleGroup}>
+              <Text style={styles.recentTitle}>Recent proofs</Text>
+              {recentProofs.length > 0 ? (
+                <Text style={styles.recentCount}>{proofCountText}</Text>
+              ) : null}
+            </View>
+            <PressableScale
+              onPress={onOpenHistory}
+              accessibilityRole="button"
+              accessibilityLabel="All proofs"
+              accessibilityHint="Opens the proof history"
+              contentStyle={styles.allProofsLink}
+            >
+              <Text style={styles.allProofsText}>All proofs</Text>
+              <ChevronRightIcon size={14} color={theme.colors.accentPurpleText} />
+            </PressableScale>
           </View>
 
           {recentProofs.length === 0 ? (
@@ -283,9 +302,31 @@ const styles = StyleSheet.create({
   },
   recentHeader: {
     flexDirection: "row",
-    alignItems: "baseline",
+    alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 2,
+    gap: theme.space.sm,
+    paddingLeft: 2,
+    marginVertical: -theme.space.xs,
+  },
+  recentTitleGroup: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "baseline",
+    flexWrap: "wrap",
+    columnGap: theme.space.xs,
+  },
+  allProofsLink: {
+    minHeight: theme.sizes.touchMin,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingLeft: theme.space.sm,
+  },
+  allProofsText: {
+    fontFamily: theme.fonts.sansMedium,
+    fontSize: theme.type.bodySmall.fontSize,
+    color: theme.colors.accentPurpleText,
   },
   recentTitle: {
     fontFamily: theme.fonts.sansSemiBold,

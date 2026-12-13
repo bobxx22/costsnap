@@ -9,6 +9,7 @@
  */
 
 import { APP_HEADER } from "./api";
+import { HttpError } from "./http";
 import { later } from "./later";
 import { clientHashes, clientKey } from "./limits";
 import { rest, supabaseConfig, type SupabaseConfig } from "./supabase";
@@ -87,6 +88,20 @@ export function auditRow(headers: Headers, event: AuditEvent): AuditRow {
 /** Logs one event after the answer. Never throws. */
 export function audit(req: { headers: Headers }, event: AuditEvent): void {
   auditWith(req, event.kind, async () => event);
+}
+
+/**
+ * Logs one event now and waits until it is written, for an event that a later check counts (exports). Never throws:
+ * a failure is logged with its short reason.
+ */
+export async function auditNow(req: { headers: Headers }, event: AuditEvent): Promise<void> {
+  const cfg = supabaseConfig();
+  if (!cfg) return;
+  try {
+    await rest(cfg, "insert", "costsnap_audit", { body: auditRow(req.headers, event) });
+  } catch (err) {
+    console.warn(`Audit: ${event.kind} could not be written (${err instanceof HttpError ? err.message : err instanceof Error ? err.name : "error"})`);
+  }
 }
 
 /**

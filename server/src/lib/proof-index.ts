@@ -16,6 +16,8 @@ import { tokenRef, TOKENS } from "./tokens";
 
 /** Proofs listed at most. */
 export const MAX_PROOFS = 200;
+/** Proofs in one export at most. */
+export const MAX_EXPORT_PROOFS = 500;
 
 export const textSha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -95,14 +97,36 @@ export async function proofRow(cfg: SupabaseConfig, signature: string): Promise<
   return rows[0] ?? null;
 }
 
+/** The filed proofs of these wallets as stored, newest first, at most `limit` (and never more than an export holds). */
+export async function proofRowsOf(cfg: SupabaseConfig, wallets: string[], limit: number): Promise<ProofRow[]> {
+  if (wallets.length === 0) return [];
+  const { rows } = await rest<ProofRow>(cfg, "select", "costsnap_proofs", {
+    query: {
+      select: PROOF_COLUMNS,
+      signer: wallets.length === 1 ? `eq.${wallets[0]}` : `in.(${wallets.join(",")})`,
+      order: "written_at.desc",
+      limit: Math.max(1, Math.min(limit, MAX_EXPORT_PROOFS)),
+    },
+  });
+  return rows;
+}
+
+/** How many proofs of the wallet are filed. Throws SupabaseError. */
+export async function proofCountOf(cfg: SupabaseConfig, wallet: string): Promise<number> {
+  const { count } = await rest(cfg, "select", "costsnap_proofs", {
+    query: { select: "signature", signer: `eq.${wallet}` },
+    count: true,
+    range: [0, 0],
+  });
+  return count ?? 0;
+}
+
 /**
  * The wallet's filed proofs in the contract's shape, newest first, at most MAX_PROOFS, with `signer` and
  * `fileStored` (whether the server holds the receipt file the proof names). Throws SupabaseError.
  */
 export async function proofsOf(cfg: SupabaseConfig, wallet: string, limit: number = MAX_PROOFS): Promise<Proof[]> {
-  const { rows } = await rest<ProofRow>(cfg, "select", "costsnap_proofs", {
-    query: { select: PROOF_COLUMNS, signer: `eq.${wallet}`, order: "written_at.desc", limit: Math.min(limit, MAX_PROOFS) },
-  });
+  const rows = await proofRowsOf(cfg, [wallet], Math.min(limit, MAX_PROOFS));
   const held = await heldReceipts(
     cfg,
     rows.map((r) => r.receipt_sha256 ?? "").filter((h) => h !== SAMPLE.receiptHash),

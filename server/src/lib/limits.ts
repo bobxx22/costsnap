@@ -20,9 +20,10 @@ import { DAY, HOUR, HttpError, fetchJson } from "./http";
 export type LimitKind = "read" | "match" | "sample_match" | "attest" | "sample_attest";
 /**
  * Kinds counted in this instance's memory only: cheap, frequent requests such as views of the proof page, receipt
- * uploads (so nobody can fill the bucket), sign-ins and the signed-in account's own requests.
+ * uploads (so nobody can fill the bucket), sign-ins, the signed-in account's own requests and the Telegram bot's
+ * commands (per chat, passed as the device).
  */
-export type LocalLimitKind = "proof" | "upload" | "challenge" | "sign_in" | "account";
+export type LocalLimitKind = "proof" | "upload" | "challenge" | "sign_in" | "account" | "bot";
 
 export interface ClientKey {
   /** Random id the app makes once per install (DEVICE_HEADER), or null. */
@@ -241,6 +242,15 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
           max: 300,
           window: HOUR,
           error: limitError("Too many requests from this phone in the last hour. Try again later."),
+        },
+      ];
+    case "bot":
+      return [
+        {
+          scope: "device",
+          max: 60,
+          window: HOUR,
+          error: limitError("Too many commands in the last hour. Try again later."),
         },
       ];
   }

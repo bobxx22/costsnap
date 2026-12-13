@@ -8,7 +8,7 @@ const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
 export const metadata: Metadata = {
   title: "CostSnap: snap the receipt, lock the rate, prove the spend",
   description:
-    "CostSnap ties a paper receipt to the exact Solana payment, prices it at the market rate nearest the payment with CoinGecko data, and writes a proof the wallet signed.",
+    "CostSnap ties a paper receipt to the exact Solana payment, prices it at the market rate nearest the payment with CoinGecko data, writes a proof the wallet signed, and keeps the receipt file privately as its evidence.",
 };
 
 export const viewport: Viewport = {

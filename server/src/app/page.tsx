@@ -23,7 +23,8 @@ export default function Home() {
         You paid for the team dinner in USDC or SOL and have to report it in the currency on the receipt. CostSnap ties
         the paper receipt to the exact Solana payment, prices it at the market rate nearest the payment with CoinGecko
         data (1-minute where the data has it, otherwise 5-minute or hourly, always labelled), and lets you sign a proof
-        anyone can check from a link.
+        anyone can check from a link. CostSnap keeps the receipt file privately as the proof&apos;s evidence, so the
+        picture behind a proof cannot be swapped later.
       </p>
 
       <ol className={styles.steps}>
@@ -34,12 +35,19 @@ export default function Home() {
           <b>Check</b> the date, time, total and currency it read.
         </li>
         <li>
-          <b>Match</b>: your wallet&apos;s payment around that time, valued at the rate nearest it, with its real data step.
+          <b>Match</b>: your wallet&apos;s payment around that time (or the one you paste by its signature), valued at the
+          rate nearest it, with its real data step.
         </li>
         <li>
-          <b>Sign</b>: your wallet signs a short statement; the proof is written to Solana mainnet, the fee is on us.
+          <b>Sign</b>: the receipt file is saved privately, your wallet signs a short statement, and the proof is written to
+          Solana mainnet. The fee is on us.
         </li>
       </ol>
+
+      <p className={styles.lead}>
+        Sign in with your wallet to see all your proofs, export them with their receipt files as a ZIP, get each new proof
+        in Telegram, and, if you like, pass a passport or ID check with Didit that your proofs then show.
+      </p>
 
       <div className={styles.actions}>
         <a className={styles.primary} href={`${REPO}/releases/latest`}>
@@ -61,6 +69,10 @@ export default function Home() {
         <a href="https://www.geckoterminal.com/?utm_source=costsnap&utm_medium=referral">
           On-chain data provided by GeckoTerminal
         </a>
+        {" · "}
+        <a href="/privacy">Privacy</a>
+        {" · "}
+        <a href="/terms">Terms</a>
       </footer>
     </main>
   );

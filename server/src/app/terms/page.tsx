@@ -7,7 +7,7 @@ export default function Terms() {
   return (
     <main className={styles.page}>
       <h1>Terms of use</h1>
-      <p className={styles.muted}>CostSnap for Android and this website. Last updated 12 December 2026.</p>
+      <p className={styles.muted}>CostSnap for Android and this website. Last updated 13 December 2026.</p>
       <ul>
         <li>CostSnap helps you keep records of what a crypto payment was worth. It is not tax, legal or financial advice.</li>
         <li>
@@ -19,8 +19,22 @@ export default function Terms() {
           received the money. Only sign proofs for receipts and payments that are yours.
         </li>
         <li>Proofs are public and permanent on Solana.</li>
-        <li>The service is provided as is, without warranty, and may be limited or stopped at any time.</li>
+        <li>
+          CostSnap keeps the receipt file of each proof as its evidence, for five years (see <a href="/privacy">Privacy</a>). It
+          is not deleted on request before then, because the proof depends on it.
+        </li>
+        <li>
+          The passport or ID check is optional and is done by Didit. Check only with your own document. Checking for someone
+          else, or letting someone else check for you, is forbidden and ends your use of CostSnap. A passed check is not a
+          guarantee about a person or a receipt.
+        </li>
+        <li>
+          If you link Telegram, the CostSnap bot sends that chat each new proof (while that setting is on), your latest proof
+          when you ask with /last, and your proofs with their receipt files as a ZIP when you ask with /export. Its proof links
+          show the receipt file to whoever holds them. Unlink at any time in Settings or with /unlink.
+        </li>
         <li>The app never asks your wallet to send a transaction; we pay the network fee for proofs.</li>
+        <li>The service is provided as is, without warranty, and may be limited or stopped at any time.</li>
       </ul>
     </main>
   );

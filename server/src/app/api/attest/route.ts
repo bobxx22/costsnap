@@ -30,6 +30,7 @@ import { receiptFile } from "@/lib/receipt-store";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
 import { SAMPLE } from "@/lib/sample";
 import { supabaseConfig } from "@/lib/supabase";
+import { deliverNewProof, telegramOn } from "@/lib/telegram";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -271,10 +272,14 @@ export async function POST(req: Request) {
     failed(req, parsed, error, reason);
     return fail(error, status);
   }
-  // Filed and logged on every success, a proof already on chain included; filing is idempotent by signature.
+  // Filed and logged on every success, a proof already on chain included; filing is idempotent by signature. Once
+  // filed, the proof goes to the wallet's Telegram chat when it has one with auto-send on, once per proof.
   if (cfg) {
     const network = solanaNetwork();
-    later(() => recordProof(cfg, { signature: written.signature, text: body.message, parsed, network }), "file proof");
+    later(async () => {
+      await recordProof(cfg, { signature: written.signature, text: body.message, parsed, network });
+      if (telegramOn()) await deliverNewProof(cfg, written.signature, req);
+    }, "file proof");
   }
   audit(req, {
     kind: "attest",

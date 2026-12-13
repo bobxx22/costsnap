@@ -12,9 +12,10 @@ import { address, createSolanaRpc } from "@solana/kit";
 import type { Account, IdentityCheck, TelegramLink } from "./contract";
 import { env, historyRpcUrl } from "./env";
 import { cached, HttpError, MemoryCache, MINUTE } from "./http";
+import { diditConfig, identityFromRow } from "./identity";
 import { rest, supabaseConfig, type SupabaseConfig } from "./supabase";
 
-const NO_IDENTITY: IdentityCheck = { status: "none", testMode: false, updatedAt: null };
+const NO_IDENTITY: IdentityCheck = identityFromRow(null);
 const NO_TELEGRAM: TelegramLink = { linked: false, username: null, autoSend: true };
 
 /** Seeker Genesis Token lookups, per wallet, for 10 minutes. */
@@ -35,37 +36,13 @@ export async function seekerOf(wallet: string): Promise<Account["seeker"]> {
   }
 }
 
-/** Didit's session statuses, as the app shows them. An unknown status claims nothing. */
-const IDENTITY_STATUS: Record<string, IdentityCheck["status"]> = {
-  Approved: "approved",
-  Declined: "declined",
-  "In Review": "in_review",
-  "Not Started": "pending",
-  "In Progress": "pending",
-  "Awaiting User": "pending",
-  Resubmitted: "pending",
-  Abandoned: "none",
-  Expired: "none",
-  "Kyc Expired": "none",
-};
+/** The identity check's status mapping lives with the rest of the Didit code. */
+export { identityFromRow };
 
-interface IdentityRow {
+interface IdentityFields {
   status: string;
   environment: string | null;
   updated_at: string;
-}
-
-/**
- * The identity check from its row. Test mode unless the server is not in test mode and the check ran in the
- * service's live environment: an unknown environment counts as test mode.
- */
-export function identityFromRow(row: IdentityRow | null): IdentityCheck {
-  if (!row) return NO_IDENTITY;
-  return {
-    status: IDENTITY_STATUS[row.status] ?? "none",
-    testMode: env("DIDIT_TEST_MODE") === "1" || row.environment !== "live",
-    updatedAt: new Date(row.updated_at).toISOString(),
-  };
 }
 
 interface TelegramRow {
@@ -81,7 +58,7 @@ export function telegramFromRow(row: TelegramRow | null): TelegramLink {
 
 async function stored(cfg: SupabaseConfig, wallet: string) {
   const [identity, telegram, proofs] = await Promise.all([
-    rest<IdentityRow>(cfg, "select", "costsnap_identity", {
+    rest<IdentityFields>(cfg, "select", "costsnap_identity", {
       query: { select: "status,environment,updated_at", wallet: `eq.${wallet}`, limit: 1 },
     }),
     rest<TelegramRow>(cfg, "select", "costsnap_telegram_links", {
@@ -108,7 +85,7 @@ export async function accountOf(wallet: string): Promise<Account> {
       : Promise.resolve(null),
   ]);
   const database = fromDb !== null;
-  const didit = Boolean(env("DIDIT_API_KEY") && env("DIDIT_WORKFLOW_ID") && env("DIDIT_WEBHOOK_SECRET"));
+  const didit = diditConfig() !== null;
   return {
     wallet,
     seeker,

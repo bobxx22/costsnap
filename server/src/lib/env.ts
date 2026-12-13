@@ -22,6 +22,8 @@ export type EnvName =
   | "SPONSOR_ADDRESSES"
   | "ALLOW_DEMO_PAYER"
   | "TELEGRAM_BOT_TOKEN"
+  /** Tests only: a fake Bot API server instead of api.telegram.org. */
+  | "TELEGRAM_API_URL"
   | "DIDIT_API_KEY"
   | "DIDIT_WORKFLOW_ID"
   | "DIDIT_WEBHOOK_SECRET"

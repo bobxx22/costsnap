@@ -30,9 +30,15 @@ export function declaresJson(req: Request): boolean {
 
 /** The body as text, or null once it grows past `max` bytes (whatever Content-Length said). */
 export async function readBody(req: Request, max: number): Promise<string | null> {
+  const bytes = await readBodyBytes(req, max);
+  return bytes === null ? null : Buffer.from(bytes).toString("utf8");
+}
+
+/** The body exactly as sent (for signatures over the raw bytes), or null once it grows past `max` bytes. */
+export async function readBodyBytes(req: Request, max: number): Promise<Uint8Array | null> {
   const declared = Number(req.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > max) return null;
-  if (!req.body) return "";
+  if (!req.body) return new Uint8Array(0);
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -46,5 +52,5 @@ export async function readBody(req: Request, max: number): Promise<string | null
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return new Uint8Array(Buffer.concat(chunks));
 }

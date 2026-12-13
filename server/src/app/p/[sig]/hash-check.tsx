@@ -3,7 +3,7 @@
 import { useState } from "react";
 import styles from "./proof.module.css";
 
-/** Hashes a file in the browser (it is never uploaded) and compares it with the proof's receipt hash. */
+/** Hashes a file in the browser (the dropped file is not sent anywhere) and compares it with the proof's receipt hash. */
 export function HashCheck({ expected, sampleFile }: { expected: string; sampleFile: string | null }) {
   const [state, setState] = useState<{ kind: "idle" } | { kind: "busy" } | { kind: "done"; hash: string; name: string }>({
     kind: "idle",
@@ -31,14 +31,17 @@ export function HashCheck({ expected, sampleFile }: { expected: string; sampleFi
       >
         <input
           type="file"
-          accept="image/*,application/pdf"
+          accept="image/*,application/pdf,text/plain,.heic,.heif,.txt"
           className={styles.fileInput}
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) void check(file);
           }}
         />
-        <span>Drop the receipt file here, or choose it. It is hashed in this browser and never uploaded.</span>
+        <span>
+          Drop the receipt file here, or choose it. This page computes its SHA-256 in your browser; the file you drop is not
+          sent anywhere.
+        </span>
       </label>
       {state.kind === "busy" ? <p className={styles.muted}>Hashing…</p> : null}
       {state.kind === "done" ? (

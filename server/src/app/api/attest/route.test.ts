@@ -5,6 +5,8 @@ import { attestationText, isoSeconds, sealText, type AttestationFields } from "@
 import { settleLater } from "@/lib/later";
 import { SAMPLE } from "@/lib/sample";
 import { fakeSupabase, json, type FakeCall } from "@/test/fake-supabase";
+import { FakeTables } from "@/test/fake-tables";
+import { startFakeTelegram, type FakeTelegram } from "@/test/fake-telegram";
 
 const takeLimit = vi.fn();
 const writeAttestation = vi.fn();
@@ -419,5 +421,56 @@ describe("POST /api/attest with receipt storage", () => {
     await settleLater();
     expect(audits(calls)).toEqual([expect.objectContaining({ kind: "attest_failed", data: expect.objectContaining({ errorKind: "unknown", reason: "refused" }) })]);
     expect(calls.some((c) => c.path === "/rest/v1/costsnap_proofs")).toBe(false);
+  });
+});
+
+describe("POST /api/attest with a Telegram chat linked", () => {
+  let telegram: FakeTelegram;
+
+  beforeEach(async () => {
+    telegram = await startFakeTelegram();
+  });
+
+  afterEach(async () => {
+    await settleLater();
+    await telegram.close();
+  });
+
+  /** Storage holds the receipt file (a made-up JPEG); the signer's wallet is linked to chat 777. */
+  function project(wallet: string, autoSend = true) {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7]);
+    const db = new FakeTables()
+      .put("costsnap_receipt_files", { sha256: fields.receiptHash, bytes: jpeg.length, content_type: "image/jpeg", first_wallet: wallet, stored_at: "2026-12-13T10:00:00Z" })
+      .putObject("costsnap-receipts", fields.receiptHash, jpeg, "image/jpeg")
+      .put("costsnap_telegram_links", { wallet, chat_id: 777, username: null, auto_send: autoSend, linked_at: "2026-12-13T09:00:00Z" });
+    fakeSupabase(db.handle);
+    return db;
+  }
+
+  it("sends the new proof with its receipt photo, once, even when the same text is sent again", async () => {
+    const body = await signedBody();
+    const db = project(body.wallet);
+    const res = await post(body);
+    expect(res.status).toBe(200);
+    const { signature } = (await res.json()) as { signature: string };
+    await settleLater();
+    const [photo] = telegram.of("sendPhoto");
+    expect(photo!.params).toMatchObject({ chat_id: "777", parse_mode: "HTML", caption: expect.stringContaining(`/p/${signature}?k=`) });
+    expect(photo!.files.photo!.type).toBe("image/jpeg");
+    expect(db.rows("costsnap_proofs")[0]).toMatchObject({ signature, telegram_sent_at: expect.any(String) });
+
+    // A retry finds the proof already on chain: filed again, but not sent again.
+    sponsorProofCandidates.mockResolvedValue([{ signature, blockTimeSec: null, text: body.message }]);
+    expect((await post(body)).status).toBe(200);
+    await settleLater();
+    expect(telegram.of("sendPhoto")).toHaveLength(1);
+  });
+
+  it("sends nothing while the chat's auto-send is off", async () => {
+    const body = await signedBody();
+    project(body.wallet, false);
+    expect((await post(body)).status).toBe(200);
+    await settleLater();
+    expect(telegram.calls).toHaveLength(0);
   });
 });

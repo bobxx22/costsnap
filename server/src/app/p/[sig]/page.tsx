@@ -7,9 +7,13 @@ import { fiatDecimals } from "@/lib/attestation";
 import { readAttestation, sponsorAddresses, type ReadAttestation } from "@/lib/attestation-tx";
 import { env, historyRpcUrl, solanaNetwork, solanaRpcUrl } from "@/lib/env";
 import { cached, MINUTE, sharedCache } from "@/lib/http";
+import { approvedIdentity } from "@/lib/identity";
 import { clientKey, takeLocalLimit } from "@/lib/limits";
 import { checkPayment, type PaymentCheck } from "@/lib/payment-check";
+import { receiptFile } from "@/lib/receipt-store";
 import { SAMPLE } from "@/lib/sample";
+import { supabaseConfig } from "@/lib/supabase";
+import { viewKeyMatches } from "@/lib/view-key";
 import { HashCheck } from "./hash-check";
 import styles from "./proof.module.css";
 
@@ -105,6 +109,45 @@ async function runChecks(sig: string): Promise<Checks> {
   return { proof, payment, seeker, checkedAt };
 }
 
+/** What CostSnap itself keeps about a proof: the receipt file it holds, and the signer's identity check. */
+interface Kept {
+  /** The receipt file CostSnap holds, "sample" for the bundled sample file, or null when it holds none. */
+  file: { storedAt: string; contentType: string } | "sample" | null;
+  /** The signing wallet's approved passport or ID check, if any. */
+  identity: { at: string; testMode: boolean } | null;
+}
+
+/** How long what CostSnap keeps is reused for a page: a file arrives once, an identity check may change. */
+const KEPT_TTL = MINUTE;
+
+/** Null without Supabase, or when it cannot be read: the page then says nothing about either. */
+async function keptFor(sig: string, receiptHash: string, signer: string, checkSigner: boolean): Promise<Kept | null> {
+  const cfg = supabaseConfig();
+  if (!cfg) return null;
+  try {
+    return await cached(sharedCache, `proof-kept:${sig}`, KEPT_TTL, async () => {
+      const [file, identity] = await Promise.all([
+        receiptHash === SAMPLE.receiptHash
+          ? ("sample" as const)
+          : receiptFile(cfg, receiptHash).then((row) => (row ? { storedAt: row.stored_at, contentType: row.content_type } : null)),
+        checkSigner ? approvedIdentity(cfg, signer) : null,
+      ]);
+      return { file, identity };
+    });
+  } catch {
+    return null;
+  }
+}
+
+const SHOWN_INLINE = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+function fileKind(contentType: string): string {
+  if (contentType === "application/pdf") return "PDF";
+  if (contentType === "text/plain") return "text typed by hand";
+  if (contentType === "image/heic" || contentType === "image/heif") return "HEIC photo";
+  return "photo";
+}
+
 function Notice({ children }: { children: React.ReactNode }) {
   return (
     <main className={styles.page}>
@@ -114,9 +157,19 @@ function Notice({ children }: { children: React.ReactNode }) {
   );
 }
 
-export default async function ProofPage({ params }: { params: Promise<{ sig: string }> }) {
+export default async function ProofPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ sig: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
   const { sig } = await params;
   if (!SIGNATURE.test(sig)) notFound();
+  const { k } = await searchParams;
+  const secret = env("SOLANA_SPONSOR_SECRET");
+  // The private view link (?k=) also shows the receipt file CostSnap holds.
+  const viewKey = typeof k === "string" && secret && viewKeyMatches(sig, k, secret) ? k : null;
 
   // Checks already made are shown again for free; new lookups are limited per network, so nobody can spend the
   // server's chain reads by asking for page after page.
@@ -153,6 +206,10 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
   const payer = a.sample?.payer ?? a.signer;
   const fromCostSnap = writtenByCostSnap(proof);
   const sigOk = signatureOk(proof);
+  const kept = await keptFor(sig, a.receiptHash, a.signer, fromCostSnap && sigOk);
+  const file = kept?.file ?? null;
+  const viewHref = viewKey ? `/api/proof/view?sig=${encodeURIComponent(sig)}&k=${encodeURIComponent(viewKey)}` : null;
+  const identity = fromCostSnap && sigOk ? (kept?.identity ?? null) : null;
   const timeOk = payment?.blockTime ? Math.abs(Date.parse(payment.blockTime) - Date.parse(a.paid.time)) <= 1000 : false;
   const amountOk = payment?.amountOut !== null && payment?.amountOut !== undefined ? Math.abs(payment.amountOut - a.paid.amount) <= Math.max(1e-6, a.paid.amount * 1e-6) : false;
   const usesGeckoTerminal = /GeckoTerminal/i.test(a.rate.source);
@@ -252,6 +309,15 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
               Signed from a Seeker: the signing wallet holds Seeker Genesis Token #{seeker.member}.
             </Check>
           ) : null}
+          {identity ? (
+            identity.testMode ? (
+              <Info>
+                {identityLine(identity.at)} Test mode: not a check of a real person.
+              </Info>
+            ) : (
+              <Check ok>{identityLine(identity.at)}</Check>
+            )
+          ) : null}
           <Check ok={Boolean(payment?.found && payment.succeeded)}>The payment exists on Solana and succeeded.</Check>
           <Check ok={Boolean(payment?.payerSigned)}>
             The payment was signed by {a.sample ? "the public payer" : "the same wallet"} ({short(payer, 4, 4)}).
@@ -265,6 +331,40 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
 
       <section className={styles.checks}>
         <h2 className={styles.h2}>Check the receipt file</h2>
+        {kept ? (
+          <p className={styles.muted}>
+            {file === "sample"
+              ? "Receipt file: the bundled sample receipt, public on this site."
+              : file
+                ? `Receipt file: held by CostSnap since ${utc(file.storedAt)}, privately, as the proof's evidence.`
+                : "Receipt file: not held by CostSnap. Proofs written before CostSnap began keeping receipt files have none."}
+          </p>
+        ) : null}
+        {viewHref && file ? (
+          <div className={styles.receipt}>
+            {file === "sample" || SHOWN_INLINE.has(file.contentType) ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img className={styles.receiptImage} src={viewHref} alt="The receipt file CostSnap holds for this proof" />
+            ) : (
+              <p>
+                <a href={viewHref}>Open the receipt file ({fileKind(file.contentType)})</a>
+              </p>
+            )}
+            {file === "sample" ? (
+              <a className={styles.button} href="/sample-receipt.png" download="sample-receipt.png">
+                Download the receipt file
+              </a>
+            ) : (
+              <a className={styles.button} href={`${viewHref}&download=1`}>
+                Download the receipt file
+              </a>
+            )}
+            <p className={styles.muted}>
+              This private link shows the file to whoever holds it. Download the file and drop it below: if its SHA-256 matches,
+              it is exactly the file this proof names.
+            </p>
+          </div>
+        ) : null}
         <HashCheck expected={a.receiptHash} sampleFile={a.receiptHash === SAMPLE.receiptHash ? "/sample-receipt.png" : null} />
       </section>
 
@@ -273,10 +373,28 @@ export default async function ProofPage({ params }: { params: Promise<{ sig: str
         <p>
           It proves that the holder of the wallet stated, at the time written, that a receipt with this SHA-256 was paid by this
           Solana payment, valued with CoinGecko market data at the price step shown above. It does not prove that the receipt itself is
-          genuine, or who received the money. The receipt photo is never stored; only its hash is on chain.
+          genuine, or who received the money. Only the receipt&apos;s SHA-256 is on Solana. CostSnap keeps the receipt file itself
+          privately as evidence, so it cannot be swapped later; it shows the file only to the wallet&apos;s owner and to whoever the
+          owner gives a private link.
         </p>
       </section>
     </main>
+  );
+}
+
+function identityLine(at: string) {
+  return (
+    `The signing wallet passed a passport or ID check with Didit on ${at.slice(0, 10)}. A check is strong evidence of who ` +
+    "controls the wallet, not a guarantee."
+  );
+}
+
+/** A line that informs without passing or failing anything. */
+function Info({ children }: { children: React.ReactNode }) {
+  return (
+    <li className={styles.info}>
+      <span aria-hidden>•</span> {children}
+    </li>
   );
 }
 

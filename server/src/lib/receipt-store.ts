@@ -39,6 +39,21 @@ export type ReceiptContentType =
   | "application/pdf"
   | "text/plain";
 
+const EXTENSIONS: Record<ReceiptContentType, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/heic": "heic",
+  "image/heif": "heif",
+  "application/pdf": "pdf",
+  "text/plain": "txt",
+};
+
+/** The file name extension for a receipt file of this type ("bin" for anything else). */
+export function receiptExtension(contentType: string): string {
+  return EXTENSIONS[contentType as ReceiptContentType] ?? "bin";
+}
+
 const HEIC_BRANDS = new Set(["heic", "heix", "heim", "heis", "hevc", "hevx"]);
 const HEIF_BRANDS = new Set(["mif1", "msf1"]);
 
@@ -98,14 +113,23 @@ export async function receiptFile(cfg: SupabaseConfig, sha256: string): Promise<
 
 /** Which of these SHA-256 values the server holds a checked file for. Throws SupabaseError. */
 export async function heldReceipts(cfg: SupabaseConfig, hashes: string[]): Promise<Set<string>> {
+  return new Set((await receiptFilesOf(cfg, hashes, "sha256")).keys());
+}
+
+/** The checked files with these SHA-256 values, by hash. Throws SupabaseError. */
+export async function receiptFiles(cfg: SupabaseConfig, hashes: string[]): Promise<Map<string, ReceiptFileRow>> {
+  return receiptFilesOf(cfg, hashes, "sha256,bytes,content_type,first_wallet,stored_at");
+}
+
+async function receiptFilesOf(cfg: SupabaseConfig, hashes: string[], select: string): Promise<Map<string, ReceiptFileRow>> {
   const wanted = [...new Set(hashes.filter((h) => /^[0-9a-f]{64}$/.test(h)))];
-  const held = new Set<string>();
+  const held = new Map<string, ReceiptFileRow>();
   // Fifty at a time keeps each request line short.
   for (let i = 0; i < wanted.length; i += 50) {
-    const { rows } = await rest<{ sha256: string }>(cfg, "select", "costsnap_receipt_files", {
-      query: { select: "sha256", sha256: `in.(${wanted.slice(i, i + 50).join(",")})` },
+    const { rows } = await rest<ReceiptFileRow>(cfg, "select", "costsnap_receipt_files", {
+      query: { select, sha256: `in.(${wanted.slice(i, i + 50).join(",")})` },
     });
-    for (const row of rows) held.add(row.sha256);
+    for (const row of rows) held.set(row.sha256, row);
   }
   return held;
 }

@@ -20,7 +20,8 @@ the currency on the receipt. CostSnap reads the paper receipt, finds the exact S
 it at the market rate nearest the payment with CoinGecko data and shows the data step next to the rate. Your wallet
 signs a short statement; CostSnap writes it to Solana and pays the fee, so you get a link anyone can open to check the
 receipt, the payment and the rate. The statement is public: your wallet, the totals, the payment, the rate and the
-receipt's SHA-256, never the photo.
+receipt's SHA-256, never the photo. CostSnap keeps the receipt file privately as the proof's evidence, sends proofs to
+Telegram or email, exports them all with their files, and offers an optional passport or ID check.
 
 **Release APK.** `npm run apk` in `mobile/` signs with the release key when `~/.config/costsnap/keystore.properties`
 exists (it is kept outside the repository). Certificate SHA-256:

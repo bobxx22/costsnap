@@ -47,6 +47,12 @@ export const SEARCH_WINDOW = {
   priorityAfterMs: 8 * HOUR,
 };
 
+/**
+ * The earliest payment time a search can reach, UTC seconds: Solana mainnet blocks carry no time before early
+ * October 2020, and Helius refuses a window that ends earlier. A receipt older than this has no payment to find.
+ */
+export const PAYMENT_HISTORY_FROM_SEC = Date.parse("2020-10-03T00:00:00Z") / 1000;
+
 export interface MatchInput {
   /** The connected wallet: signs the attestation. */
   wallet: string;
@@ -80,6 +86,11 @@ const ERRORS = {
     message: "Check the receipt's date, time and time zone, then try again.",
     retryable: false,
   },
+  tooOld: {
+    kind: "no_payments",
+    message: "Solana payments can be searched from October 2020 on, and this receipt is older. Check its date.",
+    retryable: false,
+  },
   unavailable: { kind: "unknown", message: "Matching is not available right now. Try again later.", retryable: true },
   unknown: { kind: "unknown", message: "Something went wrong. Try again.", retryable: true },
 } satisfies Record<string, UiError>;
@@ -105,6 +116,7 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
   const nowSec = Math.floor(now / 1000) - 5;
   const fromSec = Math.floor(window.fromMs / 1000);
   const toSec = Math.min(Math.floor(window.toMs / 1000), nowSec);
+  if (toSec < PAYMENT_HISTORY_FROM_SEC) return { ok: false, error: { ...ERRORS.tooOld } };
 
   // Fail before spending credits when the currency cannot be priced or the seal cannot be made.
   await checkCurrency(receipt.currency, deps);

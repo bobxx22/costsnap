@@ -334,6 +334,21 @@ describe("runMatch errors", () => {
     expect(queries).toHaveLength(0);
   });
 
+  it("says a receipt older than Solana's payment history has no payment, without searching", async () => {
+    const { deps, queries, solCalls } = world({});
+    const res = await runMatch({ wallet: WALLET, receipt: receipt({ date: "2007-07-30", currency: "CHF" }), receiptHash: HASH }, deps, NOW);
+    expect(res).toEqual({ ok: false, error: { kind: "no_payments", message: expect.stringContaining("October 2020"), retryable: false } });
+    expect(queries).toHaveLength(0);
+    expect(solCalls).toHaveLength(0);
+  });
+
+  it("still searches a receipt whose window reaches into October 2020", async () => {
+    const { deps, solCalls } = world({});
+    const res = await runMatch({ wallet: WALLET, receipt: receipt({ date: "2020-10-02", time: "23:00", timeZone: "UTC", currency: "USD" }), receiptHash: HASH }, deps, NOW);
+    expect(res.ok).toBe(true);
+    expect(solCalls).toHaveLength(1);
+  });
+
   it("is unavailable without the sponsor secret, and says so without searching", async () => {
     vi.stubEnv("SOLANA_SPONSOR_SECRET", "");
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});

@@ -2,15 +2,20 @@
  * POST /api/match without the HTTP part: find the wallet's outgoing payments around the receipt time,
  * price each at the market rate nearest its time in the receipt currency, score them against the receipt,
  * and prepare for the best few the exact text the wallet would sign, sealed by this server.
+ *
+ * With a payment signature the search is skipped: that one transaction is read, and what left the payer in it is
+ * priced, scored and sealed the same way. The person chose it, so it is shown whatever its score.
  */
 
+import { createSolanaRpc, getBase58Encoder } from "@solana/kit";
 import type { MatchOption, MatchResponse } from "./api";
 import { attestationText, isoSeconds, roundFiat, sealText } from "./attestation";
+import { BASE58_TEXT } from "./base58";
 import { CoinGeckoClient } from "./coingecko";
-import type { RateQuote, ReceiptFields, UiError, Valuation } from "./contract";
-import { MissingConfigError, requireEnv } from "./env";
+import type { Payment, RateQuote, ReceiptFields, UiError, Valuation } from "./contract";
+import { MissingConfigError, historyRpcUrl, paymentExplorerUrl, requireEnv } from "./env";
 import { HeliusRpcError, getOutgoingSolTransfers } from "./helius";
-import { HOUR, HttpError, MemoryCache, sharedCache } from "./http";
+import { HOUR, HttpError, MINUTE, MemoryCache, cached, sharedCache, type Cache } from "./http";
 import { countCoinGeckoCall } from "./limits";
 import {
   KEEP_MIN_SCORE,
@@ -20,11 +25,12 @@ import {
   scorePayment,
   type ScoredPayment,
 } from "./match";
+import { readPaymentTransaction, tokensLeft, type PaymentTransaction } from "./payment-check";
 import { findOutgoingPayments, type PaymentsDeps } from "./payments";
 import { RateUnavailableError, checkCurrency, ifBookedAt, rateAt, type RateDeps } from "./rates";
 import { SAMPLE } from "./sample";
 import { InvalidReceiptTimeError, receiptTimes } from "./time";
-import { tokenFromRef } from "./tokens";
+import { tokenFromRef, tokenRef } from "./tokens";
 
 /** Options returned at most. */
 export const MAX_OPTIONS = 5;
@@ -63,12 +69,29 @@ export interface MatchInput {
   sample?: boolean;
   /** Test mode: the person's own receipt against the sample's public payer; the proof is marked as a sample. */
   demo?: boolean;
+  /** Look up this one transaction (base58, 64-90 characters) instead of searching around the receipt time. */
+  paymentSignature?: string;
 }
 
 export interface MatchDeps extends PaymentsDeps, RateDeps {
   coingecko: PaymentsDeps["coingecko"] & RateDeps["coingecko"];
   /** Secret the attestation seal is derived from; defaults to SOLANA_SPONSOR_SECRET. */
   sponsorSecret?: () => string;
+  /** One mainnet transaction, or null when it is not found; needed for a payment named by its signature. */
+  transaction?: (signature: string) => Promise<PaymentTransaction | null>;
+}
+
+/** Reason added to a payment the person named by its transaction signature. */
+export const CHOSEN_REASON = "Chosen by its transaction signature";
+
+/** A transaction signature: 64 bytes in base58. */
+export function isTransactionSignature(value: string): boolean {
+  if (value.length < 64 || value.length > 90 || !BASE58_TEXT.test(value)) return false;
+  try {
+    return getBase58Encoder().encode(value).length === 64;
+  } catch {
+    return false;
+  }
 }
 
 const ERRORS = {
@@ -98,6 +121,31 @@ const ERRORS = {
     message: "Test mode needs the receipt's time. Add it, then try again.",
     retryable: false,
   },
+  txNotFound: {
+    kind: "no_payments",
+    message: "No transaction with this signature was found on Solana. Check the signature and try again.",
+    retryable: false,
+  },
+  txFailed: {
+    kind: "no_payments",
+    message: "This transaction failed on Solana, so it moved no funds.",
+    retryable: false,
+  },
+  txNothingFromWallet: {
+    kind: "no_payments",
+    message: "This transaction sent no USDC, USDT, SOL or SKR from the connected wallet.",
+    retryable: false,
+  },
+  txNothingFromSamplePayer: {
+    kind: "no_payments",
+    message: "This transaction sent no USDC, USDT, SOL or SKR from the sample's public payer.",
+    retryable: false,
+  },
+  txTooOld: {
+    kind: "no_payments",
+    message: "Solana payments can be looked up from October 2020 on, and this transaction is older.",
+    retryable: false,
+  },
   unavailable: { kind: "unknown", message: "Matching is not available right now. Try again later.", retryable: true },
   unknown: { kind: "unknown", message: "Something went wrong. Try again.", retryable: true },
 } satisfies Record<string, UiError>;
@@ -113,6 +161,20 @@ export async function runMatch(input: MatchInput, deps: MatchDeps, now: number =
   }
 }
 
+/** What every way of matching shares: who pays, which receipt, and how a chosen payment becomes a sealed text. */
+interface MatchContext {
+  input: MatchInput;
+  deps: MatchDeps;
+  now: number;
+  sample: boolean;
+  /** The payer is the sample's public payer (the sample, and test mode). */
+  publicPayer: boolean;
+  receipt: ReceiptFields;
+  payer: string;
+  receiptAt: number | null;
+  day: { startMs: number; endMs: number };
+}
+
 async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<MatchResponse> {
   const sample = input.sample === true;
   // Test mode searches the sample's busy public payer for the person's own receipt, the way the sample does.
@@ -121,6 +183,8 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
   const receipt: ReceiptFields = sample ? { ...SAMPLE.receipt, unsure: [...SAMPLE.receipt.unsure] } : input.receipt;
   const payer = publicPayer ? SAMPLE.payer : input.wallet;
   const { at: receiptAt, day } = receiptTimes(receipt);
+  const ctx: MatchContext = { input, deps, now, sample, publicPayer, receipt, payer, receiptAt, day };
+  if (input.paymentSignature !== undefined) return matchBySignature(ctx, input.paymentSignature);
   // A whole day of that payer is thousands of payments: test mode reads only the short window around a time.
   if (demo && receiptAt === null) return { ok: false, error: { ...ERRORS.demoTime } };
 
@@ -132,7 +196,7 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
 
   // Fail before spending credits when the currency cannot be priced or the seal cannot be made.
   await checkCurrency(receipt.currency, deps);
-  const secret = deps.sponsorSecret ? deps.sponsorSecret() : requireEnv("SOLANA_SPONSOR_SECRET");
+  const secret = sealSecret(deps);
 
   if (fromSec >= toSec) return { ok: true, options: [], suggested: null };
   const search = await findOutgoingPayments(payer, fromSec, toSec, deps, {
@@ -148,8 +212,81 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
   for (const gap of search.gaps) {
     unscoredCeiling = Math.max(unscoredCeiling, scoreCeiling(gap.fromSec * 1000, gap.toSec * 1000 + 999, receiptAt, receipt));
   }
+  const { byPayment, scored } = await priceAndScore(ctx, search.payments, (payment) => {
+    const t = Date.parse(payment.time);
+    unscoredCeiling = Math.max(unscoredCeiling, scoreCeiling(t, t, receiptAt, receipt));
+  });
+
+  const candidates = sampleCandidates(bestPerTransaction(scored), sample);
+  const ceiling = unscoredCeiling > 0 ? unscoredCeiling : undefined;
+  const { ranked, suggested } = rankCandidates(candidates, receipt, { unscoredCeiling: ceiling });
+  // The real payment may be among those that could not be checked: when they alone could beat the best candidate,
+  // nothing is called a strong match, whatever the other candidates are.
+  const best = ranked[0];
+  const incomplete =
+    ceiling !== undefined &&
+    best !== undefined &&
+    rankCandidates([best], receipt).suggested !== null &&
+    rankCandidates([best], receipt, { unscoredCeiling: ceiling }).suggested === null;
+  const shown = incomplete
+    ? ranked.map((c) => ({ ...c, score: Math.min(c.score, INCOMPLETE_MAX_SCORE), reasons: [...c.reasons, INCOMPLETE_REASON] }))
+    : ranked;
+  const kept = shown.filter((c) => c.score >= KEEP_MIN_SCORE).slice(0, MAX_OPTIONS);
+
+  const options = await sealOptions(ctx, kept, byPayment, secret);
+  const suggestedKept = suggested !== null && options.some((o) => o.candidate.payment.signature === suggested) ? suggested : null;
+  return { ok: true, options, suggested: suggestedKept };
+}
+
+/**
+ * One transaction the person named: every supported token that left the payer in it is priced and scored like a
+ * searched payment, and the one that fits the receipt best stands for the transaction. It is shown whatever its
+ * score, and suggested only when it reaches the usual threshold.
+ */
+async function matchBySignature(ctx: MatchContext, signature: string): Promise<MatchResponse> {
+  const { deps, receipt, publicPayer } = ctx;
+  if (!isTransactionSignature(signature)) return { ok: false, error: { ...ERRORS.txNotFound } };
+  await checkCurrency(receipt.currency, deps);
+  const secret = sealSecret(deps);
+
+  const tx = await (deps.transaction ?? defaultTransactionReader(sharedCache))(signature);
+  if (!tx) return { ok: false, error: { ...ERRORS.txNotFound } };
+  if (tx.failed) return { ok: false, error: { ...ERRORS.txFailed } };
+  if (tx.blockTime === null || tx.blockTime < PAYMENT_HISTORY_FROM_SEC) return { ok: false, error: { ...ERRORS.txTooOld } };
+  const explorerUrl = deps.explorerUrl ?? paymentExplorerUrl;
+  const time = isoSeconds(tx.blockTime * 1000);
+  const payments: Payment[] = tokensLeft(tx, ctx.payer)
+    .map((out) => ({ ...out, amount: Number(out.amount.toFixed(out.token.decimals)) }))
+    // Below a token's dust line it is a fee, rent or spam, never a receipt's payment.
+    .filter((out) => out.amount >= out.token.minAmount)
+    .map((out) => ({ signature, time, token: tokenRef(out.token), amount: out.amount, to: out.to, explorerUrl: explorerUrl(signature) }));
+  if (payments.length === 0) {
+    return { ok: false, error: { ...(publicPayer ? ERRORS.txNothingFromSamplePayer : ERRORS.txNothingFromWallet) } };
+  }
+
+  const { byPayment, scored } = await priceAndScore(ctx, payments, () => {});
+  const best = bestPerTransaction(scored)[0]!;
+  const { ranked, suggested } = rankCandidates([{ ...best, reasons: [...best.reasons, CHOSEN_REASON] }], receipt);
+  const options = await sealOptions(ctx, ranked, byPayment, secret);
+  return { ok: true, options, suggested };
+}
+
+function sealSecret(deps: MatchDeps): string {
+  return deps.sponsorSecret ? deps.sponsorSecret() : requireEnv("SOLANA_SPONSOR_SECRET");
+}
+
+/**
+ * Prices each payment at the rate nearest its time and scores it against the receipt. A payment without a price is
+ * passed to `unpriced` and left out; when none can be priced, RateUnavailableError.
+ */
+async function priceAndScore(
+  ctx: MatchContext,
+  payments: Payment[],
+  unpriced: (payment: Payment) => void,
+): Promise<{ byPayment: Map<string, { rate: RateQuote; value: number }>; scored: ScoredPayment[] }> {
+  const { receipt, receiptAt, day, now, deps } = ctx;
   const priced = await Promise.all(
-    search.payments.map(async (payment) => {
+    payments.map(async (payment) => {
       const token = tokenFromRef(payment.token);
       if (!token) return null;
       try {
@@ -157,8 +294,7 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
         return { payment, rate, token };
       } catch (err) {
         if (err instanceof RateUnavailableError && err.reason === "no_data") {
-          const t = Date.parse(payment.time);
-          unscoredCeiling = Math.max(unscoredCeiling, scoreCeiling(t, t, receiptAt, receipt));
+          unpriced(payment);
           return null;
         }
         throw err;
@@ -175,34 +311,33 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
     byPayment.set(key(payment), { rate, value });
     scored.push(scorePayment({ receipt, receiptAt, localDay: day, payment, value, granularity: rate.granularity }));
   }
+  return { byPayment, scored };
+}
 
-  // One option per transaction: when a transaction moved two tokens (a USDC payment and the SOL rent for
-  // the recipient's token account), the one that fits the receipt better stands for it.
-  const bestPerSignature = new Map<string, ScoredPayment>();
+/**
+ * One option per transaction: when a transaction moved two tokens (a USDC payment and the SOL rent for the
+ * recipient's token account), the one that fits the receipt better stands for it.
+ */
+function bestPerTransaction(scored: ScoredPayment[]): ScoredPayment[] {
+  const best = new Map<string, ScoredPayment>();
   for (const s of scored) {
-    const seen = bestPerSignature.get(s.payment.signature);
-    if (!seen || s.score > seen.score) bestPerSignature.set(s.payment.signature, s);
+    const seen = best.get(s.payment.signature);
+    if (!seen || s.score > seen.score) best.set(s.payment.signature, s);
   }
+  return [...best.values()];
+}
 
-  const candidates = sampleCandidates([...bestPerSignature.values()], sample);
-  const ceiling = unscoredCeiling > 0 ? unscoredCeiling : undefined;
-  const { ranked, suggested } = rankCandidates(candidates, receipt, { unscoredCeiling: ceiling });
-  // The real payment may be among those that could not be checked: when they alone could beat the best candidate,
-  // nothing is called a strong match, whatever the other candidates are.
-  const best = ranked[0];
-  const incomplete =
-    ceiling !== undefined &&
-    best !== undefined &&
-    rankCandidates([best], receipt).suggested !== null &&
-    rankCandidates([best], receipt, { unscoredCeiling: ceiling }).suggested === null;
-  const shown = incomplete
-    ? ranked.map((c) => ({ ...c, score: Math.min(c.score, INCOMPLETE_MAX_SCORE), reasons: [...c.reasons, INCOMPLETE_REASON] }))
-    : ranked;
-  const kept = shown.filter((c) => c.score >= KEEP_MIN_SCORE).slice(0, MAX_OPTIONS);
-
+/** The valuation and the exact sealed text for each candidate, in order. */
+function sealOptions(
+  ctx: MatchContext,
+  candidates: Array<Pick<ScoredPayment, "payment" | "score" | "reasons">>,
+  byPayment: Map<string, { rate: RateQuote; value: number }>,
+  secret: string,
+): Promise<MatchOption[]> {
+  const { input, receipt, now, deps, sample, publicPayer, payer } = ctx;
   const issuedAt = isoSeconds(now);
-  const options: MatchOption[] = await Promise.all(
-    kept.map(async (c) => {
+  return Promise.all(
+    candidates.map(async (c) => {
       const { rate, value } = byPayment.get(key(c.payment))!;
       const token = tokenFromRef(c.payment.token)!;
       const valuation: Valuation = {
@@ -252,9 +387,6 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
       };
     }),
   );
-
-  const suggestedKept = suggested !== null && options.some((o) => o.candidate.payment.signature === suggested) ? suggested : null;
-  return { ok: true, options, suggested: suggestedKept };
 }
 
 /**
@@ -315,7 +447,32 @@ export function defaultMatchDeps(opts: { sample?: boolean } = {}): MatchDeps {
   return {
     coingecko,
     solTransfers: (wallet, fromSec, toSec) => getOutgoingSolTransfers(wallet, fromSec, toSec, { cache }),
+    transaction: defaultTransactionReader(cache),
   };
+}
+
+/**
+ * Reads one transaction from mainnet (payments are always mainnet). A confirmed transaction never changes, so a
+ * found one is kept a while; a failed read becomes a network error, which the app offers to retry.
+ */
+export function defaultTransactionReader(cache: Cache): (signature: string) => Promise<PaymentTransaction | null> {
+  return (signature) =>
+    cached(
+      cache,
+      `tx:${signature}`,
+      10 * MINUTE,
+      async () => {
+        const url = historyRpcUrl();
+        try {
+          return await readPaymentTransaction(createSolanaRpc(url), signature);
+        } catch {
+          // The URL carries the key: only its host is named.
+          const host = new URL(url).host;
+          throw new HttpError(0, host, `${host}: getTransaction failed`);
+        }
+      },
+      (tx) => tx !== null,
+    );
 }
 
 /** The user-facing error for a failure: network (retry), rate_unavailable, or unknown. */

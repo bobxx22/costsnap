@@ -3,7 +3,7 @@ import { createSolanaRpc } from "@solana/kit";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { AttestResponse } from "@/lib/api";
-import { ATTESTATION_TTL_MS, parseAttestationText, sealMatches } from "@/lib/attestation";
+import { ATTESTATION_TTL_MS, parseAttestationText, sealMatches, type ParsedAttestation } from "@/lib/attestation";
 import {
   AttestationSendError,
   feePayerKnown,
@@ -19,10 +19,17 @@ import {
   writeAttestation,
   type PendingProof,
 } from "@/lib/attestation-tx";
+import { audit } from "@/lib/audit";
 import type { UiError } from "@/lib/contract";
 import { env, MissingConfigError, publicBaseUrl, requireEnv, solanaNetwork, solanaRpcUrl } from "@/lib/env";
+import { HttpError } from "@/lib/http";
+import { later } from "@/lib/later";
 import { clientKey, proofsPerDay, refundLimit, takeLimit } from "@/lib/limits";
+import { recordProof } from "@/lib/proof-index";
+import { receiptFile } from "@/lib/receipt-store";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
+import { SAMPLE } from "@/lib/sample";
+import { supabaseConfig } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -42,6 +49,12 @@ const fail = (error: UiError, status = 400) => NextResponse.json<AttestResponse>
 const BAD_REQUEST: UiError = { kind: "unknown", message: "The request was not understood. Go back and try again.", retryable: false };
 const DAILY_CAP: UiError = { kind: "limit", message: "Today's limit of proofs is reached. Try again after 00:00 UTC.", retryable: false };
 const PAUSED: UiError = { kind: "unknown", message: "Proofs are paused right now. Try again later.", retryable: false };
+const RECEIPT_MISSING: UiError = { kind: "unknown", message: "The receipt file has not reached CostSnap yet. Try again.", retryable: true };
+const STORAGE_DOWN: UiError = {
+  kind: "network",
+  message: "Receipt storage cannot be reached right now. Try again in a minute.",
+  retryable: true,
+};
 
 /** The proof has to be confirmed, or handed back as still pending, this long after the request came in. */
 const ANSWER_WITHIN_MS = 50_000;
@@ -109,11 +122,17 @@ async function sponsorDay(
   }
 }
 
+/** A proof that is on chain: written by this request's write, found already on chain, or landed from an earlier send. */
+interface Written {
+  signature: string;
+  via: "written" | "on_chain" | "landed";
+}
+
 /**
  * Proofs being written or already written by this instance, by the hash of their text: a double tap or a retry
  * shares one transaction instead of paying for two. Across instances, sponsorDay finds a text already on chain.
  */
-const writes = new Map<string, Promise<string>>();
+const writes = new Map<string, Promise<Written>>();
 
 /**
  * Proofs this instance sent but stopped waiting for while they could still land, by the hash of their text. A
@@ -165,8 +184,28 @@ export async function POST(req: Request) {
     return fail({ kind: "sign_rejected", message: "The wallet's signature does not match the proof. Sign again.", retryable: true });
   }
 
+  // Receipt escrow: with storage on, the server must hold the receipt file the text names before the proof is written,
+  // unless it is the bundled sample file. Checked before anything is counted; when storage cannot be reached, nothing
+  // is written (fail closed).
+  const cfg = supabaseConfig();
+  if (cfg && parsed.receiptHash !== SAMPLE.receiptHash) {
+    let held: boolean;
+    try {
+      held = (await receiptFile(cfg, parsed.receiptHash)) !== null;
+    } catch (err) {
+      console.warn(`attest: receipt storage failed (${err instanceof HttpError ? err.message : "error"})`);
+      failed(req, parsed, STORAGE_DOWN, "storage_unavailable");
+      return fail(STORAGE_DOWN, 503);
+    }
+    if (!held) {
+      failed(req, parsed, RECEIPT_MISSING, "receipt_missing");
+      return NextResponse.json<AttestResponse>({ ok: false, code: "receipt_missing", error: RECEIPT_MISSING }, { status: 409 });
+    }
+  }
+
   const key = createHash("sha256").update(body.message).digest("hex");
   let write = writes.get(key);
+  const shared = write !== undefined;
   if (!write) {
     // Stored before its first await, so a second request with the same text waits for this write instead of
     // counting and paying for one of its own.
@@ -177,7 +216,7 @@ export async function POST(req: Request) {
         // Throws "unconfirmed" again while the earlier transaction may still land.
         const landed = await settlePendingProof(rpc, pending);
         unconfirmed.delete(key);
-        if (landed) return landed;
+        if (landed) return { signature: landed, via: "landed" };
       }
       // Right after the sponsor could not pay, refuse at once: no count, no reads of Solana.
       if (unfundedRecently()) throw new AttestationSendError("the sponsor could not pay a moment ago", "unfunded");
@@ -190,11 +229,11 @@ export async function POST(req: Request) {
       if (day.existing) {
         // Already on chain: nothing was spent, so it does not count.
         refundLimit(kind, client);
-        return day.existing;
+        return { signature: day.existing, via: "on_chain" };
       }
       if (day.full) throw new LimitReached(DAILY_CAP);
       try {
-        return await writeAttestation({
+        const written = await writeAttestation({
           rpc,
           sponsor,
           text: body.message,
@@ -203,6 +242,7 @@ export async function POST(req: Request) {
           memoProgram: env("MEMO_PROGRAM") === "v2" ? MEMO_V2 : MEMO_V4,
           deadline: startedAt + ANSWER_WITHIN_MS,
         });
+        return { signature: written, via: "written" };
       } catch (err) {
         if (err instanceof AttestationSendError && err.kind === "unconfirmed" && err.pending) {
           if (unconfirmed.size >= 1000) unconfirmed.delete(unconfirmed.keys().next().value!);
@@ -223,22 +263,53 @@ export async function POST(req: Request) {
     if (writes.size > 5000) writes.delete(writes.keys().next().value!);
   }
 
+  let written: Written;
   try {
-    return ok(await write);
+    written = await write;
   } catch (err) {
-    if (err instanceof LimitReached) return fail(err.error, 429);
-    if (err instanceof AttestationSendError && err.kind === "unconfirmed") {
-      return fail({ kind: "network", message: "Solana has not confirmed the proof yet. Try again in a minute.", retryable: true }, 504);
-    }
-    if (err instanceof AttestationSendError && err.kind === "expired") {
-      return fail({ kind: "network", message: "Solana did not confirm the proof in time. Try again.", retryable: true }, 504);
-    }
-    if (err instanceof AttestationSendError && err.kind === "unfunded") return fail(PAUSED, 503);
-    if (err instanceof AttestationSendError) {
-      return fail({ kind: "unknown", message: "Solana refused the proof. Try again in a minute.", retryable: true }, 502);
-    }
-    return fail({ kind: "network", message: "No connection to Solana. Your receipt is kept; try again.", retryable: true }, 502);
+    const [error, status, reason] = failureOf(err);
+    failed(req, parsed, error, reason);
+    return fail(error, status);
   }
+  // Filed and logged on every success, a proof already on chain included; filing is idempotent by signature.
+  if (cfg) {
+    const network = solanaNetwork();
+    later(() => recordProof(cfg, { signature: written.signature, text: body.message, parsed, network }), "file proof");
+  }
+  audit(req, {
+    kind: "attest",
+    wallet: body.wallet,
+    receiptSha256: parsed.receiptHash,
+    proofSignature: written.signature,
+    data: { sample: parsed.sample !== null, payment: parsed.payment, via: written.via, shared },
+  });
+  return ok(written.signature);
+}
+
+/** The answer for a write that failed, and a short reason for the activity log. */
+function failureOf(err: unknown): [UiError, number, string] {
+  if (err instanceof LimitReached) return [err.error, 429, "limit"];
+  if (err instanceof AttestationSendError && err.kind === "unconfirmed") {
+    return [{ kind: "network", message: "Solana has not confirmed the proof yet. Try again in a minute.", retryable: true }, 504, err.kind];
+  }
+  if (err instanceof AttestationSendError && err.kind === "expired") {
+    return [{ kind: "network", message: "Solana did not confirm the proof in time. Try again.", retryable: true }, 504, err.kind];
+  }
+  if (err instanceof AttestationSendError && err.kind === "unfunded") return [PAUSED, 503, err.kind];
+  if (err instanceof AttestationSendError) {
+    return [{ kind: "unknown", message: "Solana refused the proof. Try again in a minute.", retryable: true }, 502, err.kind];
+  }
+  return [{ kind: "network", message: "No connection to Solana. Your receipt is kept; try again.", retryable: true }, 502, "network"];
+}
+
+/** Logs a proof that was not written, for a text this server sealed and the wallet signed. */
+function failed(req: Request, parsed: ParsedAttestation, error: UiError, reason: string): void {
+  audit(req, {
+    kind: "attest_failed",
+    wallet: parsed.signer,
+    receiptSha256: parsed.receiptHash,
+    data: { sample: parsed.sample !== null, payment: parsed.payment, errorKind: error.kind, reason },
+  });
 }
 
 function ok(signature: string) {

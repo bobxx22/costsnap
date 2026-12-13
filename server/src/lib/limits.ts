@@ -18,8 +18,11 @@ import { DAY, HOUR, HttpError, fetchJson } from "./http";
  * never blocks the searches and proofs of people's own receipts, and the other way round.
  */
 export type LimitKind = "read" | "match" | "sample_match" | "attest" | "sample_attest";
-/** Kinds counted in this instance's memory only: cheap, frequent requests such as views of the proof page. */
-export type LocalLimitKind = "proof";
+/**
+ * Kinds counted in this instance's memory only: cheap, frequent requests such as views of the proof page, receipt
+ * uploads (so nobody can fill the bucket), sign-ins and the signed-in account's own requests.
+ */
+export type LocalLimitKind = "proof" | "upload" | "challenge" | "sign_in" | "account";
 
 export interface ClientKey {
   /** Random id the app makes once per install (DEVICE_HEADER), or null. */
@@ -173,6 +176,73 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
           error: limitError("Too many proof checks from your network in the last hour. Try again later."),
         },
       ];
+    case "upload":
+      // A receipt takes two or three calls (ask, upload, confirm); the limit only stops filling the bucket.
+      return [
+        {
+          scope: "device",
+          max: 60,
+          window: HOUR,
+          error: limitError("Too many receipt uploads from this phone in the last hour. Try again later."),
+        },
+        {
+          scope: "network",
+          max: 120,
+          window: HOUR,
+          error: limitError("Too many receipt uploads from your network in the last hour. Try again later."),
+        },
+      ];
+    case "challenge":
+      return [
+        {
+          scope: "device",
+          max: 60,
+          window: HOUR,
+          error: limitError("Too many sign-in attempts from this phone in the last hour. Try again later."),
+        },
+        {
+          scope: "network",
+          max: 120,
+          window: HOUR,
+          error: limitError("Too many sign-in attempts from your network in the last hour. Try again later."),
+        },
+      ];
+    case "sign_in":
+      return [
+        {
+          scope: "device",
+          max: 30,
+          window: HOUR,
+          error: limitError("Too many sign-ins from this phone in the last hour. Try again later."),
+        },
+        {
+          scope: "wallet",
+          max: 30,
+          window: HOUR,
+          error: limitError("Too many sign-ins with this wallet in the last hour. Try again later."),
+        },
+        {
+          scope: "network",
+          max: 60,
+          window: HOUR,
+          error: limitError("Too many sign-ins from your network in the last hour. Try again later."),
+        },
+      ];
+    case "account":
+      return [
+        {
+          scope: "wallet",
+          max: 300,
+          window: HOUR,
+          error: limitError("Too many requests for this wallet in the last hour. Try again later."),
+        },
+        {
+          scope: "device",
+          max: 300,
+          window: HOUR,
+          error: limitError("Too many requests from this phone in the last hour. Try again later."),
+        },
+      ];
   }
 }
 
@@ -251,6 +321,19 @@ function subjectsOf(key: ClientKey): Subjects {
     device: hashSubject("device", key.device ? `id:${key.device}` : network ? `net:${network}` : "anonymous"),
     network: network ? hashSubject("network", network) : null,
     wallet: key.wallet ? hashSubject("wallet", key.wallet) : null,
+  };
+}
+
+/**
+ * Who is asking, as the activity log keeps it: the same salted hashes the limits use for the device id and the
+ * network. Without a device id the device is null: unlike the limits, the log never lets the network stand in for a
+ * device, so two requests never look like one phone's when only their network matched.
+ */
+export function clientHashes(key: ClientKey): { device: string | null; network: string | null } {
+  const network = key.ip ? networkOf(key.ip) : null;
+  return {
+    device: key.device ? hashSubject("device", `id:${key.device}`) : null,
+    network: network ? hashSubject("network", network) : null,
   };
 }
 

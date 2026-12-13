@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { MatchResponse } from "@/lib/api";
-import type { UiError } from "@/lib/contract";
+import { auditWith, latestRead } from "@/lib/audit";
+import type { ReceiptFields, UiError } from "@/lib/contract";
 import { MissingConfigError, env } from "@/lib/env";
+import { later } from "@/lib/later";
 import { clientKey, coinGeckoCallsAvailable, takeLimit } from "@/lib/limits";
 import { defaultMatchDeps, runMatch, type MatchDeps } from "@/lib/match-service";
+import { savePrepared, textSha256 } from "@/lib/proof-index";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
+import { supabaseConfig } from "@/lib/supabase";
 import { isValidTimeZone } from "@/lib/time";
 
 export const runtime = "nodejs";
@@ -36,6 +40,10 @@ const Body = z.object({
   receiptHash: z.string().regex(/^[0-9a-fA-F]{64}$/),
   sample: z.boolean().optional(),
   demo: z.boolean().optional(),
+  paymentSignature: z
+    .string()
+    .regex(/^[1-9A-HJ-NP-Za-km-z]{64,90}$/)
+    .optional(),
 });
 
 const STATUS: Record<UiError["kind"], number> = {
@@ -98,6 +106,57 @@ export async function POST(req: Request) {
   }
 
   const result = await runMatch(body, deps, Date.now());
+  remember(req, body, result);
   if (!result.ok) return fail(result.error, STATUS[result.error.kind]);
   return NextResponse.json<MatchResponse>(result);
+}
+
+const FIELD_KEYS = ["date", "time", "timeZone", "amount", "currency", "merchant"] as const;
+
+/**
+ * After the answer: keeps the fields and valuation behind each offered text (so a written proof can be filed with
+ * them), and logs what was asked and offered, with the fields the person changed since the receipt was read.
+ */
+function remember(req: Request, body: z.infer<typeof Body>, result: MatchResponse): void {
+  const cfg = supabaseConfig();
+  if (!cfg) return;
+  const options = result.ok ? result.options : [];
+  if (options.length > 0) later(() => savePrepared(cfg, body.wallet, options), "prepared texts");
+  const receiptSha256 = body.receiptHash.toLowerCase();
+  auditWith(req, "match", async () => {
+    const read = await latestRead(cfg, receiptSha256).catch(() => null);
+    return {
+      kind: "match",
+      wallet: body.wallet,
+      receiptSha256,
+      data: {
+        fields: body.receipt,
+        edited: read ? editedFields(read.fields, body.receipt) : null,
+        sample: body.sample === true,
+        demo: body.demo === true,
+        paymentSignature: body.paymentSignature ?? null,
+        options: options.map((o) => ({
+          payment: o.candidate.payment.signature,
+          token: o.candidate.payment.token.symbol,
+          amount: o.candidate.payment.amount,
+          score: o.candidate.score,
+          textSha256: textSha256(o.attestation.message),
+        })),
+        suggested: result.ok ? result.suggested : null,
+        ...(result.ok ? {} : { errorKind: result.error.kind }),
+      },
+    };
+  });
+}
+
+/** The fields that differ from what was read, with both values; {} when nothing changed. */
+function editedFields(read: unknown, submitted: ReceiptFields): Record<string, { before: unknown; after: unknown }> {
+  const before = typeof read === "object" && read !== null ? (read as Record<string, unknown>) : {};
+  const edited: Record<string, { before: unknown; after: unknown }> = {};
+  for (const key of FIELD_KEYS) {
+    const was = before[key] ?? null;
+    const now = submitted[key] ?? null;
+    if (was !== now) edited[key] = { before: was, after: now };
+  }
+  return edited;
 }

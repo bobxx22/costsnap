@@ -1,0 +1,128 @@
+/**
+ * The activity log: one row in costsnap_audit per event, so that a dispute about a proof can be looked into later
+ * (who read what, who changed what, which payment was offered and which one was signed).
+ *
+ * Rows are written after the answer through later(), and never hold a request up or make it fail; without
+ * Supabase nothing is written. Who asked is kept as the salted hashes the limits use, the country as the platform
+ * reports it and the app line as the phone describes itself. `data` holds what the event was about: never a key, a
+ * session, a signature's bytes or a file.
+ */
+
+import { APP_HEADER } from "./api";
+import { later } from "./later";
+import { clientHashes, clientKey } from "./limits";
+import { rest, supabaseConfig, type SupabaseConfig } from "./supabase";
+
+export type AuditKind =
+  | "read"
+  | "match"
+  | "upload"
+  | "attest"
+  | "attest_failed"
+  | "sign_in"
+  | "export"
+  | "telegram_link"
+  | "telegram_unlink"
+  | "telegram_send"
+  | "identity_start"
+  | "identity_update"
+  | "proof_file";
+
+export interface AuditEvent {
+  kind: AuditKind;
+  wallet?: string | null;
+  receiptSha256?: string | null;
+  proofSignature?: string | null;
+  data?: Record<string, unknown>;
+}
+
+export interface AuditRow {
+  kind: AuditKind;
+  wallet: string | null;
+  receipt_sha256: string | null;
+  proof_signature: string | null;
+  device_hash: string | null;
+  network_hash: string | null;
+  country: string | null;
+  app: string | null;
+  data: Record<string, unknown>;
+}
+
+/** Longest `data` kept, as JSON. Events carry far less; a larger one is replaced by a note of its size. */
+const MAX_DATA_CHARS = 16_384;
+const MAX_APP_CHARS = 200;
+
+/** Who asked, from the request headers, as the log keeps it. */
+function subjectOf(headers: Headers): Pick<AuditRow, "device_hash" | "network_hash" | "country" | "app"> {
+  const hashes = clientHashes(clientKey(headers));
+  const country = headers.get("x-vercel-ip-country")?.trim().toUpperCase() ?? "";
+  const app = (headers.get(APP_HEADER) ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, MAX_APP_CHARS);
+  return {
+    device_hash: hashes.device,
+    network_hash: hashes.network,
+    country: /^[A-Z]{2}$/.test(country) ? country : null,
+    app: app || null,
+  };
+}
+
+function rowOf(subject: ReturnType<typeof subjectOf>, event: AuditEvent): AuditRow {
+  let data = event.data ?? {};
+  const size = JSON.stringify(data).length;
+  if (size > MAX_DATA_CHARS) data = { truncated: true, chars: size };
+  return {
+    kind: event.kind,
+    wallet: event.wallet ?? null,
+    receipt_sha256: event.receiptSha256 ?? null,
+    proof_signature: event.proofSignature ?? null,
+    ...subject,
+    data,
+  };
+}
+
+/** The row an event becomes, without writing it. */
+export function auditRow(headers: Headers, event: AuditEvent): AuditRow {
+  return rowOf(subjectOf(headers), event);
+}
+
+/** Logs one event after the answer. Never throws. */
+export function audit(req: { headers: Headers }, event: AuditEvent): void {
+  auditWith(req, event.kind, async () => event);
+}
+
+/**
+ * Logs one event whose details need a lookup first (e.g. what changed since the reading): `build` runs after the
+ * answer too. Who asked is taken from the request now. Never throws.
+ */
+export function auditWith(
+  req: { headers: Headers },
+  kind: AuditKind,
+  build: (cfg: SupabaseConfig) => Promise<AuditEvent>,
+): void {
+  const cfg = supabaseConfig();
+  if (!cfg) return;
+  let subject: ReturnType<typeof subjectOf>;
+  try {
+    subject = subjectOf(req.headers);
+  } catch {
+    return;
+  }
+  later(async () => {
+    const event = await build(cfg);
+    await rest(cfg, "insert", "costsnap_audit", { body: rowOf(subject, event) });
+  }, `audit ${kind}`);
+}
+
+/** The data of the latest successful "read" event for a receipt file, or null when it was never read here. */
+export async function latestRead(cfg: SupabaseConfig, receiptSha256: string): Promise<Record<string, unknown> | null> {
+  const { rows } = await rest<{ data: Record<string, unknown> | null }>(cfg, "select", "costsnap_audit", {
+    query: {
+      select: "data",
+      kind: "eq.read",
+      receipt_sha256: `eq.${receiptSha256}`,
+      "data->>ok": "eq.true",
+      order: "at.desc",
+      limit: 1,
+    },
+  });
+  return rows[0]?.data ?? null;
+}

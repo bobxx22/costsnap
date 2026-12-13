@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReaderClient } from "@/lib/read-receipt";
+import { fakeSupabase, json, type FakeCall } from "@/test/fake-supabase";
 
 // The receipt answer below is made up for the tests.
 
@@ -57,6 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -135,5 +137,67 @@ describe("POST /api/read", () => {
     expect(res.status).toBe(422);
     expect(await res.json()).toMatchObject({ ok: false, error: { kind: "unreadable_receipt", retryable: false } });
     expect(console.warn).toHaveBeenCalledWith("read: not_a_receipt");
+  });
+});
+
+
+describe("POST /api/read: the activity log", () => {
+  const HASH = "AB".repeat(32);
+
+  /** A project that allows every request and records the log. */
+  function project() {
+    return fakeSupabase((call: FakeCall) => {
+      if (call.path === "/rest/v1/rpc/costsnap_take_limit") return { allowed: true };
+      if (call.path === "/rest/v1/rpc/costsnap_spend_today") return json(0);
+      if (call.path === "/rest/v1/rpc/costsnap_record_spend") return json(0.0003);
+      if (call.path === "/rest/v1/costsnap_audit") return new Response(null, { status: 201 });
+      return undefined;
+    });
+  }
+
+  /** The route and the copy of later() it uses (modules are fresh for each test). */
+  async function routeAndLater() {
+    const { POST } = await route();
+    const { settleLater } = await import("@/lib/later");
+    return { POST, settleLater };
+  }
+
+  it("logs what was read with the receipt's SHA-256, never the file", async () => {
+    const { calls } = project();
+    const { POST, settleLater } = await routeAndLater();
+    const res = await POST(post({ mime: "image/jpeg", data: JPEG, timeZone: "Europe/Kyiv", receiptHash: HASH }));
+    expect(res.status).toBe(200);
+    await settleLater();
+    const logged = calls.filter((c) => c.path === "/rest/v1/costsnap_audit");
+    expect(logged).toHaveLength(1);
+    expect(logged[0]!.json).toMatchObject({
+      kind: "read",
+      wallet: null,
+      receipt_sha256: HASH.toLowerCase(),
+      data: {
+        ok: true,
+        fields: { date: "2026-12-10", time: "21:53", timeZone: "Europe/Kyiv", amount: 346.5, currency: "UAH", merchant: "SAMPLE Kavarnia", unsure: [] },
+        unsure: [],
+        costUsd: expect.any(Number),
+      },
+    });
+    expect(Buffer.from(logged[0]!.bytes!).toString()).not.toContain(JPEG);
+  });
+
+  it("logs a failed reading with its reason, and nothing for a request refused before reading", async () => {
+    reply.text = JSON.stringify({ ...ANSWER, is_receipt: false });
+    const { calls } = project();
+    const { POST, settleLater } = await routeAndLater();
+    expect((await POST(post({ mime: "image/jpeg", data: JPEG, timeZone: "Europe/Kyiv" }))).status).toBe(422);
+    const gif = Buffer.from("GIF89a\x01\x00\x01\x00").toString("base64");
+    expect((await POST(post({ mime: "image/gif", data: gif, timeZone: "Europe/Kyiv" }))).status).toBe(415);
+    await settleLater();
+    const logged = calls.filter((c) => c.path === "/rest/v1/costsnap_audit").map((c) => c.json);
+    expect(logged).toEqual([expect.objectContaining({ kind: "read", receipt_sha256: null, data: { ok: false, reason: "not_a_receipt", costUsd: expect.any(Number) } })]);
+  });
+
+  it("refuses a receipt hash that is not 64 hex characters", async () => {
+    const { POST } = await route();
+    expect((await POST(post({ mime: "image/jpeg", data: JPEG, timeZone: "Europe/Kyiv", receiptHash: "abc" }))).status).toBe(400);
   });
 });

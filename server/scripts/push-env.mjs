@@ -3,7 +3,7 @@
 //   node scripts/push-env.mjs <env file> [--sponsor <sponsor key file>] [--env production] [--only A,B,C]
 //
 // Run in server/ after `npx vercel login` and `npx vercel link`. Each value goes to `vercel env add` on stdin.
-// Variables already set in Vercel are replaced.
+// Variables already set in Vercel are replaced. SUPABASE_DB_URL is never pushed: only scripts/migrate.mjs uses it.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -36,6 +36,13 @@ const NAMES = [
   "MATCH_DAILY_LIMIT",
   "COINGECKO_DAILY_CALLS",
   "MEMO_PROGRAM",
+  "SPONSOR_ADDRESSES",
+  "ALLOW_DEMO_PAYER",
+  "TELEGRAM_BOT_TOKEN",
+  "DIDIT_API_KEY",
+  "DIDIT_WORKFLOW_ID",
+  "DIDIT_WEBHOOK_SECRET",
+  "DIDIT_TEST_MODE",
 ];
 
 const vercel = (cliArgs, input) =>

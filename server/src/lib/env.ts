@@ -1,5 +1,6 @@
 /**
  * Server configuration from the environment. Values are read when needed and never logged.
+ * SUPABASE_DB_URL is deliberately not here: only scripts/migrate.mjs reads it, never the app server.
  */
 
 export type EnvName =
@@ -19,7 +20,12 @@ export type EnvName =
   | "COINGECKO_DAILY_CALLS"
   | "MEMO_PROGRAM"
   | "SPONSOR_ADDRESSES"
-  | "ALLOW_DEMO_PAYER";
+  | "ALLOW_DEMO_PAYER"
+  | "TELEGRAM_BOT_TOKEN"
+  | "DIDIT_API_KEY"
+  | "DIDIT_WORKFLOW_ID"
+  | "DIDIT_WEBHOOK_SECRET"
+  | "DIDIT_TEST_MODE";
 
 export function env(name: EnvName): string | undefined {
   const value = process.env[name]?.trim();

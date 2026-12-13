@@ -208,6 +208,29 @@ describe("proof page views", () => {
   });
 });
 
+describe("uploads, sign-ins and account requests", () => {
+  it("are counted in memory only, per phone, wallet and network", async () => {
+    vi.stubEnv("SUPABASE_URL", "https://example-project.supabase.co/");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sb_secret_made_up_for_tests");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { takeLocalLimit } = await limits();
+    const take = (kind: "upload" | "sign_in" | "account", key: { device: string | null; ip: string | null; wallet?: string }, count: number) => {
+      for (let i = 0; i < count; i++) expect(takeLocalLimit(kind, key, T0 + i).ok).toBe(true);
+      return takeLocalLimit(kind, key, T0 + count);
+    };
+    expect(take("upload", { device: "device-u", ip: null }, 60).ok).toBe(false);
+    expect(takeLocalLimit("upload", { device: "device-u", ip: null }, T0 + HOUR + 100).ok).toBe(true);
+    const signIn = take("sign_in", { device: null, ip: null, wallet: WALLET }, 30);
+    expect(signIn.ok).toBe(false);
+    if (!signIn.ok) expect(signIn.error.message).toMatch(/sign-ins/);
+    const account = take("account", { device: "device-z", ip: null, wallet: WALLET }, 300);
+    expect(account.ok).toBe(false);
+    if (!account.ok) expect(account.error.message).toMatch(/this wallet/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("daily reading budget", () => {
   it("closes once the day's spend reaches AI_BUDGET_DAILY_USD and opens the next UTC day", async () => {
     const { recordSpend, spendAvailable } = await limits();
@@ -381,6 +404,17 @@ describe("identifiers", () => {
     expect(networkOf("[2001:db8:1:2::1]:8080")).toBe("2001:db8:1:2::/64");
     expect(networkOf("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
     expect(networkOf("::1")).toBe("0:0:0:0::/64");
+  });
+
+  it("gives the activity log the limits' own hashes, without letting the network stand in for a device", async () => {
+    vi.stubEnv("SOLANA_SPONSOR_SECRET", "made-up-secret-1");
+    const { clientHashes, hashSubject } = await limits();
+    expect(clientHashes({ device: "device-a", ip: "2001:db8:1:2::7" })).toEqual({
+      device: hashSubject("device", "id:device-a"),
+      network: hashSubject("network", "2001:db8:1:2::/64"),
+    });
+    expect(clientHashes({ device: null, ip: "203.0.113.7" })).toEqual({ device: null, network: hashSubject("network", "203.0.113.7") });
+    expect(clientHashes({ device: null, ip: null })).toEqual({ device: null, network: null });
   });
 
   it("reads the device id and the caller's address from the headers", async () => {

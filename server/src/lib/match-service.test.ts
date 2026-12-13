@@ -1,3 +1,4 @@
+import { getBase58Decoder } from "@solana/kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MatchResponse } from "./api";
 import { parseAttestationText, sealMatches } from "./attestation";
@@ -5,7 +6,17 @@ import type { Candle, PricePoint, TransfersQuery, WalletTransfer } from "./coing
 import type { ReceiptFields } from "./contract";
 import type { SolTransfer } from "./helius";
 import { DAY, HOUR, HttpError, MINUTE } from "./http";
-import { INCOMPLETE_MAX_SCORE, INCOMPLETE_REASON, MAX_OPTIONS, runMatch, searchWindow, type MatchDeps } from "./match-service";
+import {
+  CHOSEN_REASON,
+  INCOMPLETE_MAX_SCORE,
+  INCOMPLETE_REASON,
+  MAX_OPTIONS,
+  isTransactionSignature,
+  runMatch,
+  searchWindow,
+  type MatchDeps,
+} from "./match-service";
+import type { PaymentTransaction, TxTokenBalance } from "./payment-check";
 import { SAMPLE } from "./sample";
 
 // A made-up world: wallets, signatures, amounts and prices are invented for the tests.
@@ -400,5 +411,190 @@ describe("search window", () => {
     expect(searchWindow(t, day, false)).toEqual({ fromMs: t - 2 * HOUR, toMs: t + 48 * HOUR, priorityToMs: t + 8 * HOUR });
     expect(searchWindow(null, day, false)).toEqual({ fromMs: day.startMs - 2 * HOUR, toMs: day.endMs + 48 * HOUR, priorityToMs: day.endMs });
     expect(searchWindow(t, day, true)).toEqual({ fromMs: t - 600_000, toMs: t + 1_200_000, priorityToMs: t + 1_200_000 });
+  });
+});
+
+describe("a payment named by its transaction signature", () => {
+  /** A made-up transaction signature: 64 bytes in base58. */
+  const signature = (n: number) => getBase58Decoder().decode(new Uint8Array(64).fill(n));
+  const SIG = signature(7);
+  const SHOP = "Shop11111111111111111111111111111111111111";
+  const OTHER = "H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS";
+  const BONK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+  const usdc = (accountIndex: number, owner: string, amount: number): TxTokenBalance => ({
+    accountIndex,
+    mint: USDC,
+    owner,
+    amount: BigInt(Math.round(amount * 1e6)),
+    decimals: 6,
+  });
+
+  /** A transaction in which `payer` sent `amount` USDC to the shop at `time`. */
+  function usdcPayment(payer: string, amount: number, time = "2026-12-10T19:56:00Z", over: Partial<PaymentTransaction> = {}): PaymentTransaction {
+    return {
+      blockTime: sec(time),
+      failed: false,
+      fee: 5_000n,
+      accountKeys: [payer, SHOP, "TokenAccountA", "TokenAccountB"],
+      preBalances: [1_000_000_000n, 0n, 2_039_280n, 2_039_280n],
+      postBalances: [999_995_000n, 0n, 2_039_280n, 2_039_280n],
+      preTokenBalances: [usdc(2, payer, 100), usdc(3, SHOP, 0)],
+      postTokenBalances: [usdc(2, payer, 100 - amount), usdc(3, SHOP, amount)],
+      ...over,
+    };
+  }
+
+  function lookup(tx: PaymentTransaction | null, w: World = {}) {
+    const setup = world(w);
+    const reads: string[] = [];
+    setup.deps.transaction = async (s) => {
+      reads.push(s);
+      return tx;
+    };
+    return { ...setup, reads };
+  }
+
+  it("reads that one transaction instead of searching, and prices, scores and seals what left the wallet", async () => {
+    const { deps, reads, queries, solCalls } = lookup(usdcPayment(WALLET, 50));
+    const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, deps, NOW));
+    expect(reads).toEqual([SIG]);
+    expect(queries).toHaveLength(0);
+    expect(solCalls).toHaveLength(0);
+    expect(res.suggested).toBe(SIG);
+    expect(res.options).toHaveLength(1);
+    const option = res.options[0]!;
+    expect(option.candidate.payment).toEqual({
+      signature: SIG,
+      time: "2026-12-10T19:56:00Z",
+      token: { symbol: "USDC", mint: USDC, logoUrl: null },
+      amount: 50,
+      to: SHOP,
+      explorerUrl: `https://explorer.example/tx/${SIG}`,
+    });
+    expect(option.candidate.score).toBe(1);
+    expect(option.candidate.reasons).toEqual(["3 min after the receipt time", "Amount within 0.1% at that hour's rate", CHOSEN_REASON]);
+    expect(option.valuation.valueInReceiptCurrency).toBe(2250);
+    const parsed = parseAttestationText(option.attestation.message)!;
+    expect(parsed).toMatchObject({ signer: WALLET, payment: SIG, paid: { amount: 50, symbol: "USDC" }, sample: null });
+    expect(sealMatches(option.attestation.message, option.attestation.token, SECRET)).toBe(true);
+  });
+
+  it("keeps the person's choice whatever its score, but suggests it only above the usual threshold", async () => {
+    const { deps } = lookup(usdcPayment(WALLET, 20, "2026-12-12T00:00:00Z"));
+    const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, deps, NOW + HOUR));
+    expect(res.options).toHaveLength(1);
+    expect(res.options[0]!.candidate.score).toBeLessThan(0.2);
+    expect(res.options[0]!.candidate.reasons).toContain(CHOSEN_REASON);
+    expect(res.suggested).toBeNull();
+  });
+
+  it("takes the token that fits the receipt best when the transaction moved two", async () => {
+    // 50 USDC to the shop, and the rent of the shop's new token account in SOL.
+    const tx = usdcPayment(WALLET, 50, "2026-12-10T19:56:00Z", {
+      preBalances: [1_000_000_000n, 0n, 2_039_280n, 0n],
+      postBalances: [997_955_720n, 0n, 2_039_280n, 2_039_280n],
+    });
+    const { deps } = lookup(tx);
+    const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, deps, NOW));
+    expect(res.options.map((o) => o.candidate.payment.token.symbol)).toEqual(["USDC"]);
+  });
+
+  it("counts SOL without the fee the wallet paid", async () => {
+    const tx: PaymentTransaction = {
+      ...usdcPayment(WALLET, 0),
+      accountKeys: [WALLET, SHOP],
+      preBalances: [3_000_000_000n, 0n],
+      postBalances: [1_999_995_000n, 1_000_000_000n],
+      preTokenBalances: [],
+      postTokenBalances: [],
+      blockTime: sec("2026-12-10T19:58:20Z"),
+    };
+    const { deps } = lookup(tx);
+    const res = okResult(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, deps, NOW));
+    expect(res.options[0]!.candidate.payment).toMatchObject({ amount: 1, token: { symbol: "SOL" }, to: SHOP });
+    expect(res.suggested).toBe(SIG);
+  });
+
+  it("refuses a transaction that sent nothing from the connected wallet", async () => {
+    const { deps } = lookup(usdcPayment(OTHER, 50));
+    expect(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, deps, NOW)).toEqual({
+      ok: false,
+      error: { kind: "no_payments", message: "This transaction sent no USDC, USDT, SOL or SKR from the connected wallet.", retryable: false },
+    });
+  });
+
+  it("refuses a transaction that sent only an unsupported token", async () => {
+    const tx = usdcPayment(WALLET, 0, "2026-12-10T19:56:00Z", {
+      preTokenBalances: [{ accountIndex: 2, mint: BONK, owner: WALLET, amount: 9_000_000_000n, decimals: 5 }],
+      postTokenBalances: [
+        { accountIndex: 2, mint: BONK, owner: WALLET, amount: 0n, decimals: 5 },
+        { accountIndex: 3, mint: BONK, owner: SHOP, amount: 9_000_000_000n, decimals: 5 },
+      ],
+    });
+    const { deps } = lookup(tx);
+    const res = await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, deps, NOW);
+    expect(res).toEqual({ ok: false, error: expect.objectContaining({ kind: "no_payments", message: expect.stringContaining("sent no USDC, USDT, SOL or SKR") }) });
+  });
+
+  it("refuses a transaction older than Solana's payment history, or without a block time", async () => {
+    for (const tx of [usdcPayment(WALLET, 50, "2020-09-30T12:00:00Z"), { ...usdcPayment(WALLET, 50), blockTime: null }]) {
+      const { deps } = lookup(tx);
+      expect(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, deps, NOW)).toEqual({
+        ok: false,
+        error: { kind: "no_payments", message: expect.stringContaining("from October 2020 on"), retryable: false },
+      });
+    }
+  });
+
+  it("says when the transaction is not found, or failed", async () => {
+    const missing = lookup(null);
+    expect(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, missing.deps, NOW)).toEqual({
+      ok: false,
+      error: { kind: "no_payments", message: expect.stringContaining("No transaction with this signature"), retryable: false },
+    });
+    const failed = lookup({ ...usdcPayment(WALLET, 50), failed: true });
+    expect(await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, failed.deps, NOW)).toEqual({
+      ok: false,
+      error: { kind: "no_payments", message: expect.stringContaining("failed"), retryable: false },
+    });
+  });
+
+  it("does not read anything for text that cannot be a signature", async () => {
+    const { deps, reads } = lookup(usdcPayment(WALLET, 50));
+    const notSignature = "1".repeat(70);
+    expect(isTransactionSignature(notSignature)).toBe(false);
+    expect(isTransactionSignature(SIG)).toBe(true);
+    const res = await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: notSignature }, deps, NOW);
+    expect(res.ok).toBe(false);
+    expect(reads).toHaveLength(0);
+  });
+
+  it("test mode: looks for what left the sample's public payer, needs no receipt time, and marks the proof as a sample", async () => {
+    const { deps } = lookup(usdcPayment(SAMPLE.payer, 50));
+    const res = okResult(
+      await runMatch({ wallet: WALLET, receipt: receipt({ time: null }), receiptHash: HASH, demo: true, paymentSignature: SIG }, deps, NOW),
+    );
+    const parsed = parseAttestationText(res.options[0]!.attestation.message)!;
+    expect(parsed.sample).toEqual({ payer: SAMPLE.payer });
+    expect(parsed.signer).toBe(WALLET);
+    const own = lookup(usdcPayment(WALLET, 50));
+    const refused = await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, demo: true, paymentSignature: SIG }, own.deps, NOW);
+    expect(refused).toEqual({ ok: false, error: expect.objectContaining({ message: expect.stringContaining("sample's public payer") }) });
+  });
+
+  it("refuses a currency without a price before reading the transaction", async () => {
+    const { deps, reads } = lookup(usdcPayment(WALLET, 50));
+    const res = await runMatch({ wallet: WALLET, receipt: receipt({ currency: "XYZ" }), receiptHash: HASH, paymentSignature: SIG }, deps, NOW);
+    expect(res).toEqual({ ok: false, error: expect.objectContaining({ kind: "rate_unavailable" }) });
+    expect(reads).toHaveLength(0);
+  });
+
+  it("offers a retry when the transaction cannot be read", async () => {
+    const { deps } = world({});
+    deps.transaction = async () => {
+      throw new HttpError(0, "mainnet.helius-rpc.com", "mainnet.helius-rpc.com: getTransaction failed");
+    };
+    const res = await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, paymentSignature: SIG }, deps, NOW);
+    expect(res).toEqual({ ok: false, error: expect.objectContaining({ kind: "network", retryable: true }) });
   });
 });

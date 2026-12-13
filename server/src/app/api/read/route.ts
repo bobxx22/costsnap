@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { ReadResponse } from "@/lib/api";
+import { audit } from "@/lib/audit";
 import type { UiError } from "@/lib/contract";
 import { clientKey, recordSpend, spendAvailable, takeLimit } from "@/lib/limits";
 import { MAX_BASE64_CHARS, READ_STATUS, prepareReceiptFile, readDepsFromEnv, readReceipt } from "@/lib/read-receipt";
@@ -16,6 +17,12 @@ const Body = z.object({
   mime: z.string().max(100),
   data: z.string().min(1),
   timeZone: z.string().min(1).max(64),
+  // The SHA-256 of the original file kept on the phone: ties this reading to a later proof in the activity log.
+  receiptHash: z
+    .string()
+    .regex(/^[0-9a-fA-F]{64}$/)
+    .transform((h) => h.toLowerCase())
+    .optional(),
 });
 
 const BAD_REQUEST: UiError = {
@@ -63,6 +70,14 @@ export async function POST(req: Request) {
 
   const result = await readReceipt(parsed, readDepsFromEnv());
   if (result.costUsd > 0) await recordSpend(result.costUsd);
+  // What was read, never the file. The wallet is not known yet at this step.
+  audit(req, {
+    kind: "read",
+    receiptSha256: parsed.receiptHash ?? null,
+    data: result.ok
+      ? { ok: true, fields: result.fields, unsure: result.fields.unsure, costUsd: result.costUsd }
+      : { ok: false, reason: result.reason, costUsd: result.costUsd },
+  });
   if (!result.ok) {
     // Only the outcome: never the file or anything read from it.
     console.warn(`read: ${result.reason}`);

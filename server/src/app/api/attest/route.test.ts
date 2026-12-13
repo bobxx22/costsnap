@@ -2,6 +2,9 @@ import { generateKeyPairSync } from "node:crypto";
 import { generateKeyPairSigner, signBytes } from "@solana/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attestationText, isoSeconds, sealText, type AttestationFields } from "@/lib/attestation";
+import { settleLater } from "@/lib/later";
+import { SAMPLE } from "@/lib/sample";
+import { fakeSupabase, json, type FakeCall } from "@/test/fake-supabase";
 
 const takeLimit = vi.fn();
 const writeAttestation = vi.fn();
@@ -63,10 +66,11 @@ const fields: Omit<AttestationFields, "signer" | "issuedAt"> = {
 };
 
 /** A request body as the app sends it: a sealed text, signed by a fresh wallet. */
-async function signedBody(opts: { sample?: boolean; token?: string } = {}) {
+async function signedBody(opts: { sample?: boolean; token?: string; receiptHash?: string } = {}) {
   const wallet = await generateKeyPairSigner();
   const message = attestationText({
     ...fields,
+    ...(opts.receiptHash ? { receiptHash: opts.receiptHash } : {}),
     signer: wallet.address,
     payment: { ...fields.payment, payer: opts.sample ? "H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS" : wallet.address },
     sample: opts.sample ?? false,
@@ -114,6 +118,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 describe("POST /api/attest", () => {
@@ -301,5 +306,118 @@ describe("POST /api/attest", () => {
     expect(res.status).toBe(400);
     expect((await res.json()).error.message).toMatch(/not prepared here/);
     expect(takeLimit).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("POST /api/attest with receipt storage", () => {
+  /** A project whose receipt_files table holds `held`; every write succeeds. */
+  function storage(held: string[], opts: { down?: boolean; prepared?: unknown[] } = {}) {
+    return fakeSupabase((call: FakeCall) => {
+      if (call.path === "/rest/v1/costsnap_receipt_files") {
+        if (opts.down) return new Response("down", { status: 503 });
+        const hash = call.url.searchParams.get("sha256")!.slice(3);
+        return json(held.includes(hash) ? [{ sha256: hash, bytes: 1, content_type: "image/jpeg", first_wallet: "w", stored_at: "2026-12-13T10:00:00Z" }] : []);
+      }
+      if (call.path === "/rest/v1/costsnap_prepared") return json(opts.prepared ?? []);
+      if (call.method === "POST") return new Response(null, { status: 201 });
+      return undefined;
+    });
+  }
+  const audits = (calls: FakeCall[]) => calls.filter((c) => c.path === "/rest/v1/costsnap_audit").map((c) => c.json as Record<string, unknown>);
+
+  it("answers 409 receipt_missing before anything is counted when the file has not reached the server", async () => {
+    const { calls } = storage([]);
+    const body = await signedBody();
+    const res = await post(body);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      ok: false,
+      code: "receipt_missing",
+      error: { kind: "unknown", message: "The receipt file has not reached CostSnap yet. Try again.", retryable: true },
+    });
+    expect(takeLimit).not.toHaveBeenCalled();
+    expect(writeAttestation).not.toHaveBeenCalled();
+    await settleLater();
+    expect(audits(calls)).toEqual([
+      expect.objectContaining({ kind: "attest_failed", wallet: body.wallet, receipt_sha256: fields.receiptHash, data: expect.objectContaining({ reason: "receipt_missing" }) }),
+    ]);
+  });
+
+  it("writes nothing when receipt storage cannot be reached (fail closed)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    storage([], { down: true });
+    const res = await post(await signedBody());
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toEqual({
+      kind: "network",
+      message: "Receipt storage cannot be reached right now. Try again in a minute.",
+      retryable: true,
+    });
+    expect(takeLimit).not.toHaveBeenCalled();
+    expect(writeAttestation).not.toHaveBeenCalled();
+  });
+
+  it("needs no upload for the bundled sample file", async () => {
+    const { calls } = storage([]);
+    const res = await post(await signedBody({ sample: true, receiptHash: SAMPLE.receiptHash }));
+    expect(res.status).toBe(200);
+    expect(calls.some((c) => c.path === "/rest/v1/costsnap_receipt_files")).toBe(false);
+  });
+
+  it("needs no upload of the person's own file for a sample-marked proof only when it names the sample file", async () => {
+    storage([]);
+    // Test mode: a sample line, but the person's own receipt file.
+    expect((await post(await signedBody({ sample: true }))).status).toBe(409);
+  });
+
+  it("files the proof with its prepared fields and logs it once the file is held", async () => {
+    const prepared = [{ fields: { merchant: "SAMPLE Kavarnia" }, valuation: { valueInReceiptCurrency: 1840.91 } }];
+    const { calls } = storage([fields.receiptHash], { prepared });
+    const body = await signedBody();
+    const res = await post(body);
+    expect(res.status).toBe(200);
+    const { signature } = (await res.json()) as { signature: string };
+    await settleLater();
+    const filed = calls.find((c) => c.path === "/rest/v1/costsnap_proofs")!;
+    expect(filed.url.searchParams.get("on_conflict")).toBe("signature");
+    expect(filed.json).toMatchObject({
+      signature,
+      signer: body.wallet,
+      receipt_sha256: fields.receiptHash,
+      payment_signature: fields.payment.signature,
+      sample: false,
+      network: "mainnet",
+      text: body.message,
+      fields: prepared[0]!.fields,
+      valuation: prepared[0]!.valuation,
+    });
+    expect(audits(calls)).toEqual([
+      expect.objectContaining({
+        kind: "attest",
+        wallet: body.wallet,
+        proof_signature: signature,
+        data: { sample: false, payment: fields.payment.signature, via: "written", shared: false },
+      }),
+    ]);
+  });
+
+  it("files and logs a proof already on chain too", async () => {
+    const { calls } = storage([fields.receiptHash]);
+    const body = await signedBody();
+    sponsorProofCandidates.mockResolvedValue([{ signature: "AlreadyWritten2222", blockTimeSec: null, text: body.message }]);
+    expect((await post(body)).status).toBe(200);
+    await settleLater();
+    expect(calls.find((c) => c.path === "/rest/v1/costsnap_proofs")!.json).toMatchObject({ signature: "AlreadyWritten2222" });
+    expect(audits(calls)).toEqual([expect.objectContaining({ kind: "attest", proof_signature: "AlreadyWritten2222", data: expect.objectContaining({ via: "on_chain" }) })]);
+  });
+
+  it("logs a proof Solana refused, with the error kind", async () => {
+    const { calls } = storage([fields.receiptHash]);
+    writeAttestation.mockRejectedValueOnce(new AttestationSendError("refused in simulation", "refused"));
+    expect((await post(await signedBody())).status).toBe(502);
+    await settleLater();
+    expect(audits(calls)).toEqual([expect.objectContaining({ kind: "attest_failed", data: expect.objectContaining({ errorKind: "unknown", reason: "refused" }) })]);
+    expect(calls.some((c) => c.path === "/rest/v1/costsnap_proofs")).toBe(false);
   });
 });

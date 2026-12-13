@@ -1,5 +1,5 @@
 /**
- * CostSnap shared contract, v2 (12 Dec 2026).
+ * CostSnap shared contract, v3 (13 Dec 2026).
  *
  * The one file both sides build against:
  * - the design side (screens and components in `design/`) renders these types and calls these callbacks;
@@ -112,6 +112,10 @@ export interface Proof {
   /** SHA-256 of the receipt image, hex. Only the hash goes onchain. */
   receiptHash: string;
   valuation: Valuation;
+  /** Wallet that signed the proof. Absent on proofs saved before v3. */
+  signer?: string;
+  /** Whether CostSnap holds the receipt file the proof names. Absent when not known. */
+  fileStored?: boolean;
 }
 
 export interface WalletState {
@@ -120,6 +124,37 @@ export interface WalletState {
   address: string | null;
   /** Short label for the chip, e.g. "7xKX…9fQa". */
   label: string | null;
+}
+
+/** A passport or ID check through an outside service. Only its result is kept, never the document. */
+export interface IdentityCheck {
+  status: "none" | "pending" | "in_review" | "approved" | "declined";
+  /** The service ran in test mode: the result says nothing about a real person. */
+  testMode: boolean;
+  /** When the status last changed, ISO 8601 UTC. Null before the first check. */
+  updatedAt: string | null;
+}
+
+/** A Telegram chat that receives proofs. */
+export interface TelegramLink {
+  linked: boolean;
+  /** "@name" of the linked Telegram account, when it has one. */
+  username: string | null;
+  /** Send each new proof to the chat as soon as it is written. */
+  autoSend: boolean;
+}
+
+/** The signed-in wallet as the server knows it. */
+export interface Account {
+  wallet: string;
+  /** Seeker Genesis Token in the wallet: the wallet's owner set up a Seeker phone with it. Null when none. */
+  seeker: { member: number } | null;
+  identity: IdentityCheck;
+  telegram: TelegramLink;
+  /** Proofs of this wallet the server holds. */
+  proofCount: number;
+  /** What the server can do right now; a feature that is off is shown as unavailable, not hidden. */
+  features: { storage: boolean; telegram: boolean; identity: boolean };
 }
 
 /** Errors the UI must render. `message` is already user-facing English. */
@@ -137,6 +172,9 @@ export interface HomeScreenProps {
   wallet: WalletState;
   recentProofs: Proof[]; // newest first, may be empty
   onConnect: () => void;
+  /** Tapping the connected wallet opens Settings; it never disconnects. */
+  onOpenSettings: () => void;
+  onOpenHistory: () => void;
   onScan: () => void; // opens Capture
   onTrySample: () => void; // judge path, works with an empty wallet
   onOpenProof: (id: string) => void;
@@ -176,16 +214,23 @@ export interface MatchScreenProps {
   candidates: MatchCandidate[]; // best first
   selectedSignature: string | null;
   error: UiError | null;
+  /** The transaction signature the person pasted, while the list shows only that payment. */
+  pastedSignature: string | null;
   onSelect: (signature: string) => void;
   onConfirm: () => void;
   onRetry: () => void;
   onBack: () => void;
+  /** Look up one payment by its transaction signature instead of searching around the receipt time. */
+  onUseSignature: (signature: string) => void;
+  /** Back to the search around the receipt time. */
+  onClearSignature: () => void;
 }
 
 /** The answer. One big number in the receipt currency, proof below it. */
 export interface ResultScreenProps {
   valuation: Valuation;
-  signing: "idle" | "awaiting_wallet" | "sending" | "error";
+  /** "uploading": the receipt file is going to the server, before the wallet is asked to sign. */
+  signing: "idle" | "uploading" | "awaiting_wallet" | "sending" | "error";
   error: UiError | null;
   onSign: () => void;
   onBack: () => void;
@@ -197,16 +242,59 @@ export interface ProofScreenProps {
   onCopyLink: () => void;
   onOpenExplorer: () => void;
   onDone: () => void;
+  /** Opens an email with the receipt file and the link, to the address set in Settings. */
+  onEmail: () => void;
+  /** Sends the proof to the linked Telegram chat; null when no chat is linked. */
+  onSendTelegram: (() => void) | null;
+  delivery: "idle" | "emailing" | "sending_telegram" | "sent_telegram";
+  deliveryError: UiError | null;
 }
 
 export interface HistoryScreenProps {
   proofs: Proof[];
   onOpenProof: (id: string) => void;
   onScan: () => void;
+  onBack: () => void;
+}
+
+/** Wallet, sign-in, checks, delivery and export. Reached from the wallet chip on Home. */
+export interface SettingsScreenProps {
+  wallet: WalletState;
+  /** Null until signed in with the wallet. */
+  account: Account | null;
+  session: "signed_out" | "signing_in" | "signed_in";
+  /** What this phone reports about itself, e.g. "Solana Mobile Seeker" or "Android emulator". */
+  deviceLabel: string;
+  /** Default address for "Email" on a proof; "" when not set. */
+  email: string;
+  appVersion: string;
+  busy: null | "refresh" | "identity" | "telegram" | "export" | "export_telegram";
+  error: UiError | null;
+  /** A short confirmation, e.g. "Sent to Telegram". */
+  notice: string | null;
+  onBack: () => void;
+  onSignIn: () => void;
+  onRefresh: () => void;
+  /** The app asks for confirmation before it disconnects. */
+  onDisconnect: () => void;
+  onVerifyIdentity: () => void;
+  onLinkTelegram: () => void;
+  onUnlinkTelegram: () => void;
+  onToggleTelegramAutoSend: (next: boolean) => void;
+  onChangeEmail: (next: string) => void;
+  onExport: () => void;
+  onExportToTelegram: () => void;
+  onOpenHistory: () => void;
+  onOpenPrivacy: () => void;
+  onOpenTerms: () => void;
 }
 
 /* ---------- Changes ----------
  * v1, 11 Dec 2026: first version.
  * v2, 12 Dec 2026: RateQuote.source and RateQuote.fx (both optional) say where the price and the USD-to-fiat
  *   conversion came from. Existing screens and mocks are unaffected.
+ * v3, 13 Dec 2026: the server keeps receipt files and an account per wallet. New: IdentityCheck, TelegramLink,
+ *   Account, SettingsScreenProps; Proof.signer and Proof.fileStored (optional); ResultScreenProps.signing "uploading";
+ *   HomeScreenProps.onOpenSettings and onOpenHistory; MatchScreenProps.pastedSignature, onUseSignature and
+ *   onClearSignature; ProofScreenProps.onEmail, onSendTelegram, delivery and deliveryError; HistoryScreenProps.onBack.
  */

@@ -1,13 +1,15 @@
--- CostSnap: shared counters for request limits and the daily spend cap on reading receipts.
+-- CostSnap database: request limits and the reading budget (part 1), receipt files, proofs, the activity log,
+-- sign-in, Telegram delivery and identity checks (part 2), and the two private storage buckets.
 --
--- Stored: per request, its kind, its time and salted hashes of the device id, the IP network and the wallet;
--- per paid reading, its time and its cost in USD. Never a raw device id, address or wallet, never a receipt
--- or anything read from one. The server derives the salt from its own secret.
+-- Part 1 stores, per request, its kind, its time and salted hashes of the device id, the IP network and the
+-- wallet; per paid reading, its time and its cost in USD. The server derives the salt from its own secret.
+-- Part 2 stores what a dispute about a proof needs: the receipt file itself (in the private bucket), what was
+-- read from it, what the person changed, which payments were offered and which one was signed, with salted
+-- hashes of the device and the network. See the privacy page for what is kept and for how long.
 --
--- The database is shared with another project: every table and function here starts with costsnap_.
--- Run once in the Supabase SQL editor; running it again changes nothing.
--- Row level security is on with no policies, and the tables are reached only through the functions below,
--- which only the service_role (the server's key) may run.
+-- Every table and function starts with costsnap_, so the database can be shared with another project.
+-- Apply with `node scripts/migrate.mjs <env file>` (or paste into the SQL editor); running it again changes nothing.
+-- Row level security is on with no policies: only the service_role (the server's key) reaches the tables.
 
 create table if not exists public.costsnap_limit_events (
   id bigint generated always as identity primary key,
@@ -163,3 +165,169 @@ grant execute on function public.costsnap_take_limit(text, text, text, text, jso
 grant execute on function public.costsnap_spend_today() to service_role;
 grant execute on function public.costsnap_record_spend(numeric) to service_role;
 grant execute on function public.costsnap_purge_old_events() to service_role;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Part 2 (v2, 13 Dec 2026)
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- Receipt files the server holds, one row per file, written only after the server read the stored file back and
+-- checked its SHA-256. The file itself is in the bucket costsnap-receipts under its hash.
+create table if not exists public.costsnap_receipt_files (
+  sha256 text primary key check (sha256 ~ '^[0-9a-f]{64}$'),
+  bytes bigint not null check (bytes > 0),
+  content_type text not null,
+  first_wallet text not null,
+  stored_at timestamptz not null default now()
+);
+
+-- Texts prepared by /api/match, by the SHA-256 of the text: the fields and the valuation behind each option, so a
+-- written proof can be filed with its merchant and numbers.
+create table if not exists public.costsnap_prepared (
+  text_sha256 text primary key check (text_sha256 ~ '^[0-9a-f]{64}$'),
+  wallet text not null,
+  receipt_sha256 text,
+  fields jsonb not null,
+  valuation jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists costsnap_prepared_created on public.costsnap_prepared (created_at);
+
+-- Proofs written through this server. The chain holds the text; this is the index for history, export and delivery.
+create table if not exists public.costsnap_proofs (
+  signature text primary key,
+  kind text not null default 'receipt',
+  signer text not null,
+  receipt_sha256 text,
+  payment_signature text,
+  sample boolean not null default false,
+  network text not null default 'mainnet',
+  text text not null,
+  fields jsonb,
+  valuation jsonb,
+  written_at timestamptz not null default now(),
+  telegram_sent_at timestamptz
+);
+create index if not exists costsnap_proofs_signer on public.costsnap_proofs (signer, written_at desc);
+create index if not exists costsnap_proofs_receipt on public.costsnap_proofs (receipt_sha256);
+
+-- The activity log: one row per event (read, match, upload, attest, sign_in, export, telegram_*, identity_*...).
+-- The subjects are salted hashes, as in part 1; `app` is what the phone says about itself.
+create table if not exists public.costsnap_audit (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(),
+  kind text not null,
+  wallet text,
+  receipt_sha256 text,
+  proof_signature text,
+  device_hash text,
+  network_hash text,
+  country text,
+  app text,
+  data jsonb not null default '{}'::jsonb
+);
+create index if not exists costsnap_audit_wallet on public.costsnap_audit (wallet, at desc) where wallet is not null;
+create index if not exists costsnap_audit_receipt on public.costsnap_audit (receipt_sha256, at desc) where receipt_sha256 is not null;
+create index if not exists costsnap_audit_proof on public.costsnap_audit (proof_signature) where proof_signature is not null;
+create index if not exists costsnap_audit_kind_at on public.costsnap_audit (kind, at desc);
+
+-- Sign-in texts already used: a signed sign-in text works once.
+create table if not exists public.costsnap_sign_in_nonces (
+  nonce text primary key,
+  wallet text not null,
+  used_at timestamptz not null default now()
+);
+
+-- Telegram chats that receive a wallet's proofs, and the one-time codes that link them (t.me/<bot>?start=<code>).
+create table if not exists public.costsnap_telegram_links (
+  wallet text primary key,
+  chat_id bigint not null,
+  username text,
+  linked_at timestamptz not null default now(),
+  auto_send boolean not null default true
+);
+create index if not exists costsnap_telegram_links_chat on public.costsnap_telegram_links (chat_id);
+
+create table if not exists public.costsnap_telegram_codes (
+  code text primary key,
+  wallet text not null,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  used_at timestamptz
+);
+
+-- Identity checks: only the outside service's session id, status and dates. Never the document or the person's data.
+create table if not exists public.costsnap_identity (
+  wallet text primary key,
+  provider text not null default 'didit',
+  session_id text not null,
+  status text not null,
+  environment text,
+  updated_at timestamptz not null default now(),
+  approved_at timestamptz,
+  event_at timestamptz
+);
+
+alter table public.costsnap_receipt_files enable row level security;
+alter table public.costsnap_prepared enable row level security;
+alter table public.costsnap_proofs enable row level security;
+alter table public.costsnap_audit enable row level security;
+alter table public.costsnap_sign_in_nonces enable row level security;
+alter table public.costsnap_telegram_links enable row level security;
+alter table public.costsnap_telegram_codes enable row level security;
+alter table public.costsnap_identity enable row level security;
+revoke all on table public.costsnap_receipt_files, public.costsnap_prepared, public.costsnap_proofs,
+  public.costsnap_audit, public.costsnap_sign_in_nonces, public.costsnap_telegram_links,
+  public.costsnap_telegram_codes, public.costsnap_identity from public, anon, authenticated;
+grant select, insert, update, delete on table public.costsnap_receipt_files, public.costsnap_prepared,
+  public.costsnap_proofs, public.costsnap_audit, public.costsnap_sign_in_nonces, public.costsnap_telegram_links,
+  public.costsnap_telegram_codes, public.costsnap_identity to service_role;
+
+-- Use up a one-time Telegram code: returns the wallet it was made for, or null when it is unknown, used or expired.
+create or replace function public.costsnap_take_telegram_code(p_code text)
+returns text
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_wallet text;
+begin
+  update public.costsnap_telegram_codes c
+    set used_at = now()
+    where c.code = p_code and c.used_at is null and c.expires_at > now()
+    returning c.wallet into v_wallet;
+  return v_wallet;
+end $$;
+revoke execute on function public.costsnap_take_telegram_code(text) from public, anon, authenticated;
+grant execute on function public.costsnap_take_telegram_code(text) to service_role;
+
+-- Housekeeping for part 2: link codes and sign-in nonces older than a day, prepared texts older than 30 days.
+-- Receipt files, proofs and the activity log are kept for five years (see the privacy page).
+create or replace function public.costsnap_purge_part2()
+returns bigint
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_total bigint := 0;
+  v_rows bigint;
+begin
+  delete from public.costsnap_telegram_codes where created_at < now() - interval '1 day';
+  get diagnostics v_rows = row_count; v_total := v_total + v_rows;
+  delete from public.costsnap_sign_in_nonces where used_at < now() - interval '1 day';
+  get diagnostics v_rows = row_count; v_total := v_total + v_rows;
+  delete from public.costsnap_prepared where created_at < now() - interval '30 days';
+  get diagnostics v_rows = row_count; v_total := v_total + v_rows;
+  delete from public.costsnap_audit where at < now() - interval '5 years';
+  get diagnostics v_rows = row_count; v_total := v_total + v_rows;
+  return v_total;
+end $$;
+revoke execute on function public.costsnap_purge_part2() from public, anon, authenticated;
+grant execute on function public.costsnap_purge_part2() to service_role;
+
+-- Private buckets: receipt files under their SHA-256, and export ZIPs (deleted by the server after an hour).
+-- text/plain is a receipt typed by hand: the exact text the app hashed.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('costsnap-receipts', 'costsnap-receipts', false, 26214400,
+        array['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf', 'text/plain'])
+on conflict (id) do update
+  set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('costsnap-exports', 'costsnap-exports', false, 209715200, array['application/zip'])
+on conflict (id) do update
+  set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;

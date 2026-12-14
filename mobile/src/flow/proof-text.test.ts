@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { paymentExplorerUrl, proofTextProblem } from './proof-text'
+import { paymentExplorerUrl, proofTextIsSample, proofTextProblem } from './proof-text'
 
 // A made-up proof text in the server's format; wallets, hashes and signatures are invented.
 const WALLET = 'srmhZP9g65qhB3SjpEgrLuv28AHTeVfaR552kQb7Jww'
@@ -61,6 +61,19 @@ describe('proofTextProblem', () => {
     expect(proofTextProblem(text({ issued: '2026-12-12T10:13:02Z\u0000' }), expected)).toBe('mismatch')
     expect(proofTextProblem(`${text()}\r`, expected)).toBe('mismatch')
     expect(proofTextProblem(`CostSnap proof v2\n${text().split('\n').slice(1).join('\n')}`, expected)).toBe('mismatch')
+  })
+})
+
+describe('proofTextIsSample', () => {
+  it('reads the sample line of the text, whatever the merchant', () => {
+    expect(proofTextIsSample(text({ sample: `demo receipt; public payment by ${WALLET}, not by the signer` }))).toBe(
+      true,
+    )
+    expect(proofTextIsSample(text())).toBe(false)
+    // A merchant called SAMPLE is not a sample line.
+    expect(proofTextIsSample(text({ 'receipt total': '2215.00 UAH on 2026-12-10 21:53 Europe/Kyiv SAMPLE' }))).toBe(
+      false,
+    )
   })
 })
 

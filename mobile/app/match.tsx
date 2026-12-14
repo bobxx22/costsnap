@@ -1,5 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router'
 import { useCallback, useEffect, useRef } from 'react'
+import { Alert } from 'react-native'
 import { useSeekerWallet } from '@/components/seeker-wallet-provider'
 import { MatchScreen } from '@/src/design/screens/MatchScreen'
 import { ERRORS } from '@/src/flow/errors'
@@ -42,13 +43,23 @@ export default function Match() {
       pastedSignature={pastedSignature}
       onSelect={(signature) => flow.select(signature)}
       onConfirm={() => {
-        if (flow.selected) router.push('/result')
+        if (!flow.selected) return
+        // The person chose this payment: its result may start saving the receipt file to CostSnap.
+        flow.confirmSelection()
+        router.push('/result')
       }}
       onRetry={() => {
         if (address) void runMatch(address, true)
       }}
       onBack={() => router.back()}
       onUseSignature={(signature) => {
+        if (flow.state.source === 'sample') {
+          Alert.alert(
+            'Not for the sample',
+            'The sample receipt always uses its own public payment. Paste a transaction signature with a receipt of your own.',
+          )
+          return
+        }
         if (address) void lookUpPayment(address, signature)
       }}
       onClearSignature={() => {

@@ -4,12 +4,12 @@ import { useEffect, useRef, useState } from 'react'
 import { Linking, Share } from 'react-native'
 import { useAccount } from '@/src/account/account-provider'
 import { emailProof, receiptAttachment } from '@/src/delivery/send-email'
-import type { Proof, ProofScreenProps, UiError } from '@/src/design/contract'
+import type { ProofScreenProps, UiError } from '@/src/design/contract'
 import { ProofScreen } from '@/src/design/screens/ProofScreen'
 import { useFlow } from '@/src/flow/flow-provider'
 import { offerToKeepPhoto } from '@/src/receipt/keep-photo'
 import { loadEmail } from '@/src/settings/email'
-import { findProof } from '@/src/storage/proofs'
+import { findProof, type KeptProof } from '@/src/storage/proofs'
 
 const EMAIL_FAILED: UiError = {
   kind: 'unknown',
@@ -24,7 +24,7 @@ export default function ProofRoute() {
   const { lastProof } = flow
   const { remoteProof } = account
   const { id, fresh } = useLocalSearchParams<{ id: string; fresh?: string }>()
-  const [proof, setProof] = useState<Proof | null>(null)
+  const [proof, setProof] = useState<KeptProof | null>(null)
   const [delivery, setDelivery] = useState<ProofScreenProps['delivery']>('idle')
   const [deliveryError, setDeliveryError] = useState<UiError | null>(null)
   // A photo taken in the app for the proof just written: offer to keep it once, if it is the file the proof names.

@@ -9,7 +9,7 @@ export default function Result() {
   const flow = useFlow()
   const wallet = useSeekerWallet()
   const option = flow.selected
-  const { prepareUpload } = flow
+  const { prepareUpload, leaveResult } = flow
   const openedWith = useRef(Boolean(option))
   const inFront = useRef(true)
 
@@ -18,19 +18,22 @@ export default function Result() {
     if (!openedWith.current) router.dismissTo('/')
   }, [router])
 
-  // The receipt file starts on its way to CostSnap while the person reads the result; signing waits for it.
+  // The receipt file starts on its way to CostSnap while the person reads the result, when they confirmed this
+  // payment on the match screen; signing waits for it.
   useEffect(() => {
     if (option) prepareUpload()
   }, [option, prepareUpload])
 
-  // Left, or covered by another screen (a receipt shared in meanwhile), the proof does not take over.
+  // Left, or covered by another screen (a receipt shared in meanwhile): the proof does not take over, and a signing
+  // still saving the receipt stops before the wallet is asked.
   useFocusEffect(
     useCallback(() => {
       inFront.current = true
       return () => {
         inFront.current = false
+        leaveResult()
       }
-    }, []),
+    }, [leaveResult]),
   )
 
   if (!option) return null
@@ -40,6 +43,7 @@ export default function Result() {
       valuation={option.valuation}
       signing={flow.state.signing}
       error={flow.state.signError}
+      sampleFile={flow.state.source === 'sample'}
       onSign={() => {
         const account = wallet.account
         const { signing } = flow.state

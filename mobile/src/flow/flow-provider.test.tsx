@@ -58,10 +58,11 @@ function proofText(hash: string, payment: string, sample: boolean) {
   ].join('\n')
 }
 
-function optionFor(hash: string, sample = false): MatchOption {
-  const payment = candidates[0]!.payment
+/** The prepared option for one of the mock payments (the first by default). */
+function optionFor(hash: string, sample = false, index = 0): MatchOption {
+  const payment = candidates[index]!.payment
   return {
-    candidate: candidates[0]!,
+    candidate: candidates[index]!,
     valuation: { ...valuation, payment },
     attestation: { message: proofText(hash, payment.signature, sample), token: 'seal' },
   }
@@ -80,9 +81,9 @@ const signingWallet = () => ({ address: WALLET, signMessage: vi.fn(async () => n
 const wrapper = ({ children }: PropsWithChildren) => <FlowProvider>{children}</FlowProvider>
 
 /** A photo matched and its first option selected, ready to sign. */
-async function photoReady() {
+async function photoReady(options: MatchOption[] = [optionFor(PHOTO_HASH)]) {
   vi.mocked(api.read).mockResolvedValue({ ok: true, fields: receiptKyivDinner })
-  vi.mocked(api.match).mockResolvedValue({ ok: true, options: [optionFor(PHOTO_HASH)], suggested: null })
+  vi.mocked(api.match).mockResolvedValue({ ok: true, options, suggested: null })
   const hook = await renderHook(() => useFlow(), { wrapper })
   await act(() => hook.result.current.beginWithFile('file:///photo.jpg', 'image/jpeg', 'camera'))
   await act(async () => {
@@ -124,7 +125,10 @@ describe('FlowProvider', () => {
       .mockResolvedValueOnce({ ok: true, stored: false, uploadUrl: LINK })
       .mockImplementationOnce(() => new Promise((resolve) => (confirm = resolve)))
     vi.mocked(api.attest).mockResolvedValue(written)
-    await act(async () => hook.result.current.prepareUpload())
+    await act(async () => {
+      hook.result.current.confirmSelection()
+      hook.result.current.prepareUpload()
+    })
     await waitFor(() => expect(putReceipt).toHaveBeenCalledWith(LINK, { uri: 'file:///photo.jpg', type: 'image/jpeg' }))
     await waitFor(() => expect(api.upload).toHaveBeenCalledTimes(2))
 
@@ -144,7 +148,102 @@ describe('FlowProvider', () => {
     expect(api.upload).toHaveBeenCalledTimes(2)
     expect(hook.result.current.state.signing).toBe('idle')
     const [saved] = await loadProofs()
-    expect(saved).toMatchObject({ id: PROOF, signer: WALLET, fileStored: true })
+    // The text had no sample line: the proof is not worded as a sample later, whatever its merchant says.
+    expect(saved).toMatchObject({ id: PROOF, signer: WALLET, fileStored: true, sample: false })
+  })
+
+  it('starts the upload on arrival only for the payment the person confirmed on the match screen', async () => {
+    const hook = await photoReady([optionFor(PHOTO_HASH, false, 0), optionFor(PHOTO_HASH, false, 1)])
+    vi.mocked(api.upload).mockResolvedValue({ ok: true, stored: true })
+    // A result opened without the confirmation (a link from outside) uploads nothing.
+    await act(async () => hook.result.current.prepareUpload())
+    // Choosing another payment spends the confirmation.
+    await act(async () => hook.result.current.confirmSelection())
+    await act(async () => hook.result.current.select(candidates[1]!.payment.signature))
+    await act(async () => hook.result.current.prepareUpload())
+    expect(api.upload).not.toHaveBeenCalled()
+    await act(async () => {
+      hook.result.current.confirmSelection()
+      hook.result.current.prepareUpload()
+    })
+    await waitFor(() => expect(api.upload).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.upload).mock.calls[0]![0].message).toBe(optionFor(PHOTO_HASH, false, 1).attestation.message)
+  })
+
+  it('does not ask the wallet for a payment the person left while the receipt was on its way', async () => {
+    const hook = await photoReady([optionFor(PHOTO_HASH, false, 0), optionFor(PHOTO_HASH, false, 1)])
+    let confirm: (res: UploadResponse) => void = () => {}
+    vi.mocked(api.upload)
+      .mockResolvedValueOnce({ ok: true, stored: false, uploadUrl: LINK })
+      .mockImplementationOnce(() => new Promise((resolve) => (confirm = resolve)))
+    vi.mocked(api.attest).mockResolvedValue(written)
+    const wallet = signingWallet()
+    let first: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      first = hook.result.current.sign(wallet)
+    })
+    expect(hook.result.current.state.signing).toBe('uploading')
+    await waitFor(() => expect(api.upload).toHaveBeenCalledTimes(2))
+
+    // Back to the list, and the other payment picked.
+    await act(async () => {
+      hook.result.current.leaveResult()
+      hook.result.current.select(candidates[1]!.payment.signature)
+    })
+    expect(hook.result.current.state.signing).toBe('idle')
+    await act(async () => {
+      confirm({ ok: true, stored: true })
+      expect(await first).toBeNull()
+    })
+    expect(wallet.signMessage).not.toHaveBeenCalled()
+    expect(hook.result.current.state.signing).toBe('idle')
+
+    // The payment now on screen is signed as usual, with its own text.
+    let proof: unknown
+    await act(async () => {
+      proof = await hook.result.current.sign(wallet)
+    })
+    expect(wallet.signMessage).toHaveBeenCalledTimes(1)
+    expect(wallet.signMessage).toHaveBeenCalledWith(
+      new TextEncoder().encode(optionFor(PHOTO_HASH, false, 1).attestation.message),
+    )
+    expect(proof).toMatchObject({ id: PROOF, valuation: { payment: candidates[1]!.payment } })
+  })
+
+  it('stops before the wallet when the result is closed while the receipt is saving', async () => {
+    const hook = await photoReady()
+    let confirm: (res: UploadResponse) => void = () => {}
+    vi.mocked(api.upload).mockImplementationOnce(() => new Promise((resolve) => (confirm = resolve)))
+    const wallet = signingWallet()
+    let first: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      first = hook.result.current.sign(wallet)
+    })
+    expect(hook.result.current.state.signing).toBe('uploading')
+    // Back to Home: the screen no longer shows the upload, and no wallet prompt comes later.
+    await act(async () => hook.result.current.leaveResult())
+    expect(hook.result.current.state.signing).toBe('idle')
+    await act(async () => {
+      confirm({ ok: true, stored: true })
+      expect(await first).toBeNull()
+    })
+    expect(wallet.signMessage).not.toHaveBeenCalled()
+    expect(api.attest).not.toHaveBeenCalled()
+    expect(hook.result.current.state.signing).toBe('idle')
+  })
+
+  it('signs once when Sign is tapped twice', async () => {
+    const hook = await photoReady()
+    vi.mocked(api.upload).mockResolvedValue({ ok: true, stored: true })
+    vi.mocked(api.attest).mockResolvedValue(written)
+    const wallet = signingWallet()
+    let results: unknown[] = []
+    await act(async () => {
+      results = await Promise.all([hook.result.current.sign(wallet), hook.result.current.sign(wallet)])
+    })
+    expect(wallet.signMessage).toHaveBeenCalledTimes(1)
+    expect(api.attest).toHaveBeenCalledTimes(1)
+    expect(results.filter((r) => r !== null)).toHaveLength(1)
   })
 
   it('uploads again and sends once more when the server says the file is missing', async () => {
@@ -206,6 +305,7 @@ describe('FlowProvider', () => {
     })
     expect(api.upload).not.toHaveBeenCalled()
     expect(putReceipt).not.toHaveBeenCalled()
-    expect(proof).toMatchObject({ receiptHash: SAMPLE_HASH, signer: WALLET, fileStored: true })
+    // Its text says sample: the proof keeps that, so it is worded as one later on.
+    expect(proof).toMatchObject({ receiptHash: SAMPLE_HASH, signer: WALLET, fileStored: true, sample: true })
   })
 })

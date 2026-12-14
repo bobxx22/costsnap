@@ -4,6 +4,7 @@
  * explicit granularity + CoinGecko attribution, onchain payment anchor,
  * comparison against day-average / today rates, and signing CTA.
  * Signing runs "uploading" (the receipt file goes to CostSnap) -> "awaiting_wallet" -> "sending".
+ * The bundled sample receipt (`sampleFile`) is a public file and nothing is uploaded for it; the helper line says so.
  */
 
 import React, { useEffect } from "react";
@@ -33,13 +34,20 @@ import {
   shortenMiddle,
 } from "../utils/format";
 
+/** The contract's props, plus one optional prop of this screen's own. */
+export interface ResultScreenViewProps extends ResultScreenProps {
+  /** The receipt is the sample file that comes with the app: public, and nothing is uploaded for it. */
+  sampleFile?: boolean;
+}
+
 export function ResultScreen({
   valuation,
   signing,
   error,
   onSign,
   onBack,
-}: ResultScreenProps) {
+  sampleFile = false,
+}: ResultScreenViewProps) {
   const insets = useSafeAreaInsets();
   const { receipt, payment, rate, valueInReceiptCurrency, gapToReceipt, ifBookedAt } = valuation;
 
@@ -81,7 +89,9 @@ export function ResultScreen({
         ? "Approve the signature request in your wallet."
         : signing === "sending"
           ? "Submitting receipt hash and locked rate snapshot."
-          : "Public on Solana for good: your wallet, the totals, times, payment, rate and the receipt's SHA-256. CostSnap keeps the receipt file privately as evidence; it is never public.";
+          : sampleFile
+            ? "Public on Solana for good: your wallet, the totals, times, payment, rate and the receipt's SHA-256. The sample receipt is a public file that comes with the app; nothing is uploaded."
+            : "Public on Solana for good: your wallet, the totals, times, payment, rate and the receipt's SHA-256. CostSnap keeps the receipt file privately as evidence; it is never public.";
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>

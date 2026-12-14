@@ -38,6 +38,14 @@ export function proofTextProblem(text: string, expected: ExpectedProof): 'other_
   return null
 }
 
+/**
+ * Whether a proof text says it is a sample (its "sample:" line): the judge path, or a test build's demo payer. The
+ * payment it names is then a public one, not the signer's.
+ */
+export function proofTextIsSample(text: string): boolean {
+  return text.split('\n').some((line) => line.startsWith('sample: '))
+}
+
 /** Explorer link for a payment, made on the phone from its signature; null when the signature is not base58. */
 export function paymentExplorerUrl(signature: string): string | null {
   return /^[1-9A-HJ-NP-Za-km-z]{32,90}$/.test(signature) ? `https://explorer.solana.com/tx/${signature}` : null

@@ -2,7 +2,8 @@
  * SettingsScreen — Wallet, sign-in, checks, delivery, proofs and about (Thermal Seal).
  * Reached from the connected wallet chip on Home. Sections sit on dark cards with one hairline each.
  * The only destructive action, "Disconnect wallet", is a quiet dangerGhost button at the end of its section;
- * the app asks for confirmation before it disconnects. Pure: props in, callbacks out.
+ * the app asks for confirmation before it disconnects, and the button is held while a sign-in runs.
+ * Pure: props in, callbacks out.
  * The email field keeps a local draft so typing stays smooth; every change is passed up trimmed.
  */
 
@@ -537,6 +538,7 @@ export function SettingsScreen({
                   onPress={onDisconnect}
                   variant="dangerGhost"
                   compact
+                  disabled={signingIn}
                   style={styles.disconnect}
                 />
               </>

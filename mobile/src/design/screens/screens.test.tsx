@@ -160,6 +160,21 @@ describe("SettingsScreen", () => {
     });
   });
 
+  it("holds Disconnect while a sign-in runs, and offers it again after", async () => {
+    const signingIn = settingsProps(settingsStates.signing_in);
+    await renderThen(<SettingsScreen {...signingIn} />, async (screen) => {
+      const disconnect = screen.getByRole("button", { name: "Disconnect wallet" });
+      expect(disconnect.props.accessibilityState).toMatchObject({ disabled: true });
+      await fireEvent.press(screen.getByText("Disconnect wallet"));
+      expect(signingIn.onDisconnect).not.toHaveBeenCalled();
+    });
+    const signedOut = settingsProps(settingsStates.signed_out);
+    await renderThen(<SettingsScreen {...signedOut} />, async (screen) => {
+      await fireEvent.press(screen.getByText("Disconnect wallet"));
+      expect(signedOut.onDisconnect).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("shows Seeker, a passed check and a linked Telegram chat when signed in", async () => {
     const props = settingsProps(settingsStates.signed_in);
     await renderThen(<SettingsScreen {...props} />, async (screen) => {
@@ -499,6 +514,20 @@ describe("ResultScreen", () => {
             "Public on Solana for good: your wallet, the totals, times, payment, rate and the receipt's SHA-256. CostSnap keeps the receipt file privately as evidence; it is never public."
           )
         ).toBeTruthy();
+      }
+    );
+  });
+
+  it("says the bundled sample file is public and that nothing is uploaded for it", async () => {
+    await renderThen(
+      <ResultScreen valuation={valuation} signing="idle" error={null} sampleFile onSign={vi.fn()} onBack={vi.fn()} />,
+      (screen) => {
+        expect(
+          screen.getByText(
+            "Public on Solana for good: your wallet, the totals, times, payment, rate and the receipt's SHA-256. The sample receipt is a public file that comes with the app; nothing is uploaded."
+          )
+        ).toBeTruthy();
+        expect(screen.queryByText(/it is never public/)).toBeNull();
       }
     );
   });

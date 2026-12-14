@@ -40,9 +40,24 @@ export const TOO_LARGE_ERROR: UiError = {
   retryable: false,
 }
 
+/** A lost connection on a call about the receipt in hand (read, match, upload, attest): it is kept on the phone. */
 export const NETWORK_ERROR: UiError = {
   kind: 'network',
   message: 'No connection. Your receipt is kept; try again.',
+  retryable: true,
+}
+
+/** A lost connection on any other call: sign-in, account, Telegram, identity, export and receipt files of proofs. */
+export const OFFLINE_ERROR: UiError = {
+  kind: 'network',
+  message: 'No connection. Try again.',
+  retryable: true,
+}
+
+/** An answer such a call cannot use. The server did answer, so the connection is not blamed. */
+export const UNEXPECTED_ANSWER_ERROR: UiError = {
+  kind: 'unknown',
+  message: 'CostSnap sent an answer the app did not expect. Try again.',
   retryable: true,
 }
 
@@ -120,16 +135,23 @@ function isUiError(v: unknown): v is UiError {
 
 type Failure = Extract<ApiResult<object>, { ok: false }>
 
+export interface CallOptions {
+  /** The session of a signed-in call, sent as "Authorization: Bearer". */
+  session?: string
+  /** What a lost connection, or an answer that is not an envelope, becomes. NETWORK_ERROR unless set. */
+  offline?: UiError
+}
+
 /**
- * POST JSON to the CostSnap server. A signed-in call passes its session, sent as "Authorization: Bearer". The JSON
- * envelope comes back as it is, with these exceptions: a 401 always ends as code "session_expired" (and is told to
- * onSessionExpired listeners); network failures and answers that are not an envelope become a "network" error.
+ * POST JSON to the CostSnap server. The JSON envelope comes back as it is, with these exceptions: a 401 always ends as
+ * code "session_expired" (and is told to onSessionExpired listeners); network failures and answers that are not an
+ * envelope become the call's `offline` error.
  */
 export async function post<T extends object>(
   path: string,
   body: unknown,
   timeoutMs: number,
-  session?: string,
+  { session, offline = NETWORK_ERROR }: CallOptions = {},
 ): Promise<ApiResult<T>> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -158,16 +180,25 @@ export async function post<T extends object>(
       if (isString(json.code) && ERROR_CODES.has(json.code)) failure.code = json.code as ApiErrorCode
       return failure
     }
-    return { ok: false, error: res.status === 413 ? TOO_LARGE_ERROR : NETWORK_ERROR }
+    return { ok: false, error: res.status === 413 ? TOO_LARGE_ERROR : offline }
   } catch {
-    return { ok: false, error: NETWORK_ERROR }
+    return { ok: false, error: offline }
   } finally {
     clearTimeout(timer)
   }
 }
 
-/** An answer whose data the screens cannot use: shown as a lost connection, never as a screen left loading. */
+/** Calls that have nothing to do with the receipt in hand: a lost connection is told without it. */
+const NOT_RECEIPT: CallOptions = { offline: OFFLINE_ERROR }
+const signedIn = (session: string): CallOptions => ({ ...NOT_RECEIPT, session })
+
+/**
+ * An answer to a receipt call whose data the screens cannot use: shown as a lost connection (the receipt is kept),
+ * never as a screen left loading.
+ */
 const unusable = (): Failure => ({ ok: false, error: NETWORK_ERROR })
+/** An answer to any other call whose data the app cannot use. */
+const unexpected = (): Failure => ({ ok: false, error: UNEXPECTED_ANSWER_ERROR })
 
 /* ---------- Shapes the screens rely on ---------- */
 
@@ -345,14 +376,18 @@ export function isWebLink(v: unknown): v is string {
 /** A Telegram bot link with a start code; nothing else is ever opened from that answer. */
 const TELEGRAM_LINK = /^https:\/\/t\.me\/[A-Za-z0-9_]{5,64}\?start=[A-Za-z0-9_-]{1,64}$/
 
-/** Keeps an ok answer whose data passes `check` (transformed by `map`), turns any other ok answer into an error. */
-function checked<R extends ApiResult<object>>(res: R, check: (ok: Extract<R, { ok: true }>) => boolean): R {
+/** Keeps an ok answer whose data passes `check`, turns any other ok answer into the `fail` error. */
+function checked<R extends ApiResult<object>>(
+  res: R,
+  check: (ok: Extract<R, { ok: true }>) => boolean,
+  fail: () => Failure = unexpected,
+): R {
   if (!res.ok) return res
-  return check(res as Extract<R, { ok: true }>) ? res : (unusable() as R)
+  return check(res as Extract<R, { ok: true }>) ? res : (fail() as R)
 }
 
 export function checkedUpload(res: UploadResponse): UploadResponse {
-  return checked(res, (r) => r.stored === true || (r.stored === false && isWebLink(r.uploadUrl)))
+  return checked(res, (r) => r.stored === true || (r.stored === false && isWebLink(r.uploadUrl)), unusable)
 }
 
 export function checkedChallenge(res: ChallengeResponse): ChallengeResponse {
@@ -373,7 +408,7 @@ export function checkedMe(res: MeResponse): MeResponse {
 /** The server's proofs: the ones the screens can show, with explorer links made on the phone. */
 export function checkedProofs(res: ProofsResponse): ProofsResponse {
   if (!res.ok) return res
-  if (!Array.isArray(res.proofs)) return unusable()
+  if (!Array.isArray(res.proofs)) return unexpected()
   return { ...res, proofs: res.proofs.filter(isProof).map(withOwnLinks) }
 }
 
@@ -406,6 +441,7 @@ type Ok<R> = Extract<R, { ok: true }>
 /** Signed-in calls send no parameters but an empty JSON object. */
 const NONE = {}
 
+/** The receipt calls (read, match, upload, attest) keep NETWORK_ERROR; every other call is NOT_RECEIPT. */
 export const api = {
   read: (req: ReadRequest) => post<Ok<ReadResponse>>('/api/read', req, 45_000) as Promise<ReadResponse>,
   match: async (req: MatchRequest) =>
@@ -416,21 +452,26 @@ export const api = {
   attest: (req: AttestRequest) => post<Ok<AttestResponse>>('/api/attest', req, 75_000) as Promise<AttestResponse>,
   challenge: async (wallet: string) =>
     checkedChallenge(
-      (await post<Ok<ChallengeResponse>>('/api/auth/challenge', { wallet }, 20_000)) as ChallengeResponse,
+      (await post<Ok<ChallengeResponse>>('/api/auth/challenge', { wallet }, 20_000, NOT_RECEIPT)) as ChallengeResponse,
     ),
   verify: async (req: SignInRequest) =>
-    checkedSignIn((await post<Ok<SignInResponse>>('/api/auth/verify', req, 30_000)) as SignInResponse),
+    checkedSignIn((await post<Ok<SignInResponse>>('/api/auth/verify', req, 30_000, NOT_RECEIPT)) as SignInResponse),
   me: async (session: string) =>
-    checkedMe((await post<Ok<MeResponse>>('/api/me', NONE, 30_000, session)) as MeResponse),
+    checkedMe((await post<Ok<MeResponse>>('/api/me', NONE, 30_000, signedIn(session))) as MeResponse),
   proofs: async (session: string) =>
-    checkedProofs((await post<Ok<ProofsResponse>>('/api/proofs', NONE, 30_000, session)) as ProofsResponse),
+    checkedProofs((await post<Ok<ProofsResponse>>('/api/proofs', NONE, 30_000, signedIn(session))) as ProofsResponse),
   proofFile: async (session: string, proof: string) =>
     checkedProofFile(
-      (await post<Ok<ProofFileResponse>>('/api/proof/file', { proof }, 30_000, session)) as ProofFileResponse,
+      (await post<Ok<ProofFileResponse>>('/api/proof/file', { proof }, 30_000, signedIn(session))) as ProofFileResponse,
     ),
   telegramLink: async (session: string) =>
     checkedTelegramLink(
-      (await post<Ok<TelegramLinkResponse>>('/api/telegram/link', NONE, 30_000, session)) as TelegramLinkResponse,
+      (await post<Ok<TelegramLinkResponse>>(
+        '/api/telegram/link',
+        NONE,
+        30_000,
+        signedIn(session),
+      )) as TelegramLinkResponse,
     ),
   telegramSettings: async (session: string, req: TelegramSettingsRequest) =>
     checkedTelegramSettings(
@@ -438,18 +479,28 @@ export const api = {
         '/api/telegram/settings',
         req,
         30_000,
-        session,
+        signedIn(session),
       )) as TelegramSettingsResponse,
     ),
   telegramSend: async (session: string, proof: string) =>
     checkedTelegramSend(
-      (await post<Ok<TelegramSendResponse>>('/api/telegram/send', { proof }, 60_000, session)) as TelegramSendResponse,
+      (await post<Ok<TelegramSendResponse>>(
+        '/api/telegram/send',
+        { proof },
+        60_000,
+        signedIn(session),
+      )) as TelegramSendResponse,
     ),
   identityStart: async (session: string) =>
     checkedIdentityStart(
-      (await post<Ok<IdentityStartResponse>>('/api/identity/start', NONE, 30_000, session)) as IdentityStartResponse,
+      (await post<Ok<IdentityStartResponse>>(
+        '/api/identity/start',
+        NONE,
+        30_000,
+        signedIn(session),
+      )) as IdentityStartResponse,
     ),
   // Every proof and its receipt file go into one ZIP on the server first (it may take up to two minutes there).
   export: async (session: string, req: ExportRequest) =>
-    checkedExport((await post<Ok<ExportResponse>>('/api/export', req, 130_000, session)) as ExportResponse),
+    checkedExport((await post<Ok<ExportResponse>>('/api/export', req, 130_000, signedIn(session))) as ExportResponse),
 }

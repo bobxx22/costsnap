@@ -41,11 +41,11 @@ export interface AccountContextValue {
   session: SessionState
   /** Null until signed in and loaded. */
   account: Account | null
-  /** Signs in with the connected wallet. Resolves the error to show, or null. */
+  /** Signs in with the connected wallet. Resolves the error to show, or null (also when signed out meanwhile). */
   signIn: () => Promise<UiError | null>
   /** Loads the account again. Resolves the error to show, or null. */
   refresh: () => Promise<UiError | null>
-  /** Forgets the session of the connected wallet on this phone. */
+  /** Forgets the session of the connected wallet on this phone; a sign-in still under way keeps nothing. */
   signOut: () => Promise<void>
   linkTelegram: () => Promise<TelegramLinkResponse>
   /** Changes Telegram delivery or unlinks the chat; the account follows the answer. */
@@ -116,6 +116,8 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const remote = useRef<{ wallet: string; proofs: Proof[] } | null>(null)
   // A second tap while the wallet is open must not start a second sign-in.
   const signingIn = useRef(false)
+  // Bumped by signing out: a sign-in that started before keeps nothing when its answer comes.
+  const generation = useRef(0)
 
   // A connected wallet's stored session signs it in again, and its account is loaded.
   useEffect(() => {
@@ -153,6 +155,9 @@ export function AccountProvider({ children }: PropsWithChildren) {
     if (!me) return NOT_CONNECTED
     if (signingIn.current) return null
     signingIn.current = true
+    const started = generation.current
+    // Signed out meanwhile (the wallet was disconnected): this sign-in ends with nothing kept and nothing to show.
+    const signedOutSince = () => generation.current !== started
     setState({ ...SIGNED_OUT, wallet: me, session: 'signing_in' })
     // Whatever ends the sign-in early leaves this wallet signed out (unless another wallet took over meanwhile).
     const fail = (error: UiError) => {
@@ -161,6 +166,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
     }
     try {
       const challenge = await api.challenge(me)
+      if (signedOutSince()) return null
       if (!challenge.ok) return fail(challenge.error)
       if (signInTextProblem(challenge.message, me) !== null) return fail(SIGN_IN_MISMATCH)
       let signature: Uint8Array
@@ -169,12 +175,14 @@ export function AccountProvider({ children }: PropsWithChildren) {
       } catch (err) {
         return fail(walletError(err))
       }
+      if (signedOutSince()) return null
       const res = await api.verify({
         wallet: me,
         message: challenge.message,
         token: challenge.token,
         signature: fromUint8Array(signature),
       })
+      if (signedOutSince()) return null
       if (!res.ok) return fail(res.error)
       if (res.account.wallet !== me) return fail(SIGN_IN_MISMATCH)
       try {
@@ -182,6 +190,11 @@ export function AccountProvider({ children }: PropsWithChildren) {
       } catch (err) {
         // Signed in for as long as the app runs; the next start asks to sign in again.
         console.warn('session: not kept', err)
+      }
+      if (signedOutSince()) {
+        // Signed out while the session was being written: it must not stay on the phone.
+        await clearSession(me)
+        return null
       }
       remote.current = null
       setState((s) =>
@@ -207,6 +220,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
 
   const signOut = useCallback(async () => {
     const w = ref.current.wallet ?? walletRef.current.account?.address ?? null
+    generation.current++
     remote.current = null
     setState(signedOut(w))
     if (w) await clearSession(w)

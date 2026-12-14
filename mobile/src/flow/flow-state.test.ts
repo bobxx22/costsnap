@@ -90,6 +90,19 @@ describe('flowReducer', () => {
     expect(s.signing).toBe('awaiting_wallet')
   })
 
+  it('stops showing a signing that was still saving the receipt when the result is left', () => {
+    const uploading = flowReducer(begun(), { type: 'signing', state: 'uploading' })
+    expect(flowReducer(uploading, { type: 'leave-result' }).signing).toBe('idle')
+    // In the wallet, on its way to Solana, or ended with an error: it goes on, or says how it ended.
+    for (const state of ['awaiting_wallet', 'sending', 'idle'] as const) {
+      const s = flowReducer(begun(), { type: 'signing', state })
+      expect(flowReducer(s, { type: 'leave-result' })).toBe(s)
+    }
+    const error = { kind: 'network' as const, message: 'x', retryable: true }
+    const failed = flowReducer(begun(), { type: 'signing', state: 'error', error })
+    expect(flowReducer(failed, { type: 'leave-result' })).toBe(failed)
+  })
+
   it('keeps a pasted transaction signature for the receipt in hand only', () => {
     const pasted = candidates[0]!.payment.signature
     let s = flowReducer({ ...begun(), fields: receiptKyivDinner }, { type: 'paste-signature', signature: pasted })

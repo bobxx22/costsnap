@@ -35,10 +35,10 @@ import {
 } from '../receipt/upload'
 import { SAMPLE_FIELDS } from '../sample'
 import { SAMPLE_RECEIPT_PNG_BASE64 } from '../sample-receipt-data'
-import { saveProof } from '../storage/proofs'
+import { saveProof, type KeptProof } from '../storage/proofs'
 import { ERRORS, walletError } from './errors'
 import { flowReducer, initialState, matchKey, selectedOption, type FlowState, type Source } from './flow-state'
-import { proofTextProblem } from './proof-text'
+import { proofTextIsSample, proofTextProblem } from './proof-text'
 
 export interface SigningWallet {
   address: string
@@ -63,12 +63,22 @@ export interface FlowContextValue {
   lookUpPayment: (wallet: string, signature: string | null) => Promise<void>
   select: (signature: string) => void
   selected: MatchOption | undefined
-  /** Starts saving the receipt file of the selected option to CostSnap in the background, before signing. */
+  /** The person confirmed the selected payment on the match screen ("Lock rate"), before its result opens. */
+  confirmSelection: () => void
+  /**
+   * Starts saving the receipt file of the selected option to CostSnap in the background, before signing. Only for a
+   * payment the person confirmed on the match screen: a result opened any other way uploads nothing until Sign.
+   */
   prepareUpload: () => void
-  /** Signs the selected option in the wallet and writes the proof. Resolves the stored proof or null. */
+  /**
+   * Signs the selected option in the wallet and writes the proof. Resolves the stored proof or null. One signing at a
+   * time; one whose result was left before the wallet was asked stops there, quietly.
+   */
   sign: (wallet: SigningWallet) => Promise<Proof | null>
+  /** The result screen lost focus or closed: a signing that has not reached the wallet yet stops. */
+  leaveResult: () => void
   /** The proof written last on this phone, even if it could not be saved to the list. */
-  lastProof: () => Proof | null
+  lastProof: () => KeptProof | null
   reset: () => void
 }
 
@@ -109,7 +119,14 @@ export function FlowProvider({ children }: PropsWithChildren) {
   // Each read gets a number; a read whose number is no longer current (cancelled, typed by hand, a new receipt)
   // must not touch the state when its answer arrives.
   const readRun = useRef(0)
-  const written = useRef<Proof | null>(null)
+  // The same for signing: another payment, another receipt, a new search or leaving the result makes a signing's
+  // number stale, and a stale signing never asks the wallet.
+  const signRun = useRef(0)
+  // A signing is under way. Not read from the state: a new selection resets what the screens show, not the signing.
+  const signing = useRef(false)
+  // The payment the person confirmed on the match screen: only its result starts the upload on arrival.
+  const confirmed = useRef<string | null>(null)
+  const written = useRef<KeptProof | null>(null)
   // Uploads by receipt hash, so the one started when the result opened is the one signing waits for.
   const uploads = useRef(new Map<string, UploadRun>())
   // Files the server asked for and then checked in, seen on this phone: the proofs naming them say the file is held.
@@ -117,26 +134,38 @@ export function FlowProvider({ children }: PropsWithChildren) {
   // The exact text a receipt typed by hand was hashed from, for its upload.
   const manualText = useRef<{ hash: string; text: string } | null>(null)
 
-  const beginWithFile = useCallback(async (uri: string, mime: string, source: 'camera' | 'file') => {
-    readRun.current++
-    const file = await keepReceipt(uri, mime)
-    dispatch({ type: 'begin', source, file, fields: null })
+  /** The payment in hand changes (another one, a new search, a new receipt): its signing stops, unconfirmed. */
+  const newSelection = useCallback(() => {
+    signRun.current++
+    confirmed.current = null
   }, [])
+
+  const beginWithFile = useCallback(
+    async (uri: string, mime: string, source: 'camera' | 'file') => {
+      readRun.current++
+      newSelection()
+      const file = await keepReceipt(uri, mime)
+      dispatch({ type: 'begin', source, file, fields: null })
+    },
+    [newSelection],
+  )
 
   const beginSample = useCallback(async () => {
     readRun.current++
+    newSelection()
     // The exact bytes of the sample receipt, so its hash is the same on every phone and on the proof page.
     const temp = new File(Paths.cache, 'sample-receipt.png')
     if (!temp.exists) temp.create()
     await temp.write(toUint8Array(SAMPLE_RECEIPT_PNG_BASE64))
     const file = await keepReceipt(temp.uri, 'image/png')
     dispatch({ type: 'begin', source: 'sample', file, fields: SAMPLE_FIELDS })
-  }, [])
+  }, [newSelection])
 
   const beginManual = useCallback(() => {
     readRun.current++
+    newSelection()
     dispatch({ type: 'begin', source: 'manual', file: null, fields: blankFields() })
-  }, [])
+  }, [newSelection])
 
   const read = useCallback(async () => {
     const file = ref.current.file
@@ -175,38 +204,43 @@ export function FlowProvider({ children }: PropsWithChildren) {
     dispatch({ type: 'set-fields', fields })
   }, [])
 
-  const runMatch = useCallback(async (wallet: string, force: boolean, pasted: string | null) => {
-    const { fields, file, source, match: current } = ref.current
-    if (!fields) return
-    const sample = source === 'sample'
-    // A receipt typed by hand has no file: its hash is the hash of a text made from the typed fields.
-    let receiptHash: string
-    if (file) {
-      receiptHash = file.hash
-    } else {
-      const text = manualReceiptText(fields)
-      receiptHash = sha256Hex(utf8.encode(text))
-      manualText.current = { hash: receiptHash, text }
-    }
-    const key = matchKey(wallet, fields, sample, receiptHash, pasted)
-    // Options are kept while fresh; after 25 minutes their texts are close to expiring, so search again.
-    const fresh = current.at !== null && Date.now() - current.at < 25 * 60_000
-    if (!force && current.key === key && (current.state === 'loading' || fresh)) return
-    dispatch({ type: 'match-start', key, receiptHash })
-    // Whatever goes wrong ends the search with an error, never a screen left loading.
-    const res = await api
-      .match({
-        wallet,
-        receipt: fields,
-        receiptHash,
-        sample,
-        ...(!sample && AppConfig.demoPayer ? { demo: true } : {}),
-        ...(pasted ? { paymentSignature: pasted } : {}),
-      })
-      .catch((): MatchResponse => ({ ok: false, error: NETWORK_ERROR }))
-    if (res.ok) dispatch({ type: 'match-done', key, options: res.options, suggested: res.suggested, at: Date.now() })
-    else dispatch({ type: 'match-failed', key, error: res.error })
-  }, [])
+  const runMatch = useCallback(
+    async (wallet: string, force: boolean, pasted: string | null) => {
+      const { fields, file, source, match: current } = ref.current
+      if (!fields) return
+      const sample = source === 'sample'
+      // A receipt typed by hand has no file: its hash is the hash of a text made from the typed fields.
+      let receiptHash: string
+      if (file) {
+        receiptHash = file.hash
+      } else {
+        const text = manualReceiptText(fields)
+        receiptHash = sha256Hex(utf8.encode(text))
+        manualText.current = { hash: receiptHash, text }
+      }
+      const key = matchKey(wallet, fields, sample, receiptHash, pasted)
+      // Options are kept while fresh; after 25 minutes their texts are close to expiring, so search again.
+      const fresh = current.at !== null && Date.now() - current.at < 25 * 60_000
+      if (!force && current.key === key && (current.state === 'loading' || fresh)) return
+      newSelection()
+      dispatch({ type: 'match-start', key, receiptHash })
+      // Whatever goes wrong ends the search with an error, never a screen left loading.
+      const res = await api
+        .match({
+          wallet,
+          receipt: fields,
+          receiptHash,
+          sample,
+          ...(!sample && AppConfig.demoPayer ? { demo: true } : {}),
+          // The sample always uses its own public payment: the server refuses a pasted one for it.
+          ...(pasted && !sample ? { paymentSignature: pasted } : {}),
+        })
+        .catch((): MatchResponse => ({ ok: false, error: NETWORK_ERROR }))
+      if (res.ok) dispatch({ type: 'match-done', key, options: res.options, suggested: res.suggested, at: Date.now() })
+      else dispatch({ type: 'match-failed', key, error: res.error })
+    },
+    [newSelection],
+  )
 
   const match = useCallback(
     (wallet: string, force = false) => runMatch(wallet, force, ref.current.pastedSignature),
@@ -222,7 +256,17 @@ export function FlowProvider({ children }: PropsWithChildren) {
     [runMatch],
   )
 
-  const select = useCallback((signature: string) => dispatch({ type: 'select', signature }), [])
+  const select = useCallback(
+    (signature: string) => {
+      newSelection()
+      dispatch({ type: 'select', signature })
+    },
+    [newSelection],
+  )
+
+  const confirmSelection = useCallback(() => {
+    confirmed.current = ref.current.selected
+  }, [])
 
   /** The receipt in hand as an upload needs it, taken at one moment (a new receipt may start while the wallet is open). */
   const receiptNow = useCallback(
@@ -270,106 +314,125 @@ export function FlowProvider({ children }: PropsWithChildren) {
 
   const prepareUpload = useCallback(() => {
     const option = selectedOption(ref.current)
-    if (option) void upload(option, receiptNow())
+    if (option && confirmed.current === option.candidate.payment.signature) void upload(option, receiptNow())
   }, [upload, receiptNow])
 
   const sign = useCallback(
     async (wallet: SigningWallet): Promise<Proof | null> => {
-      // Everything the proof is about is taken now: the screens may move on while the wallet and Solana answer.
-      const current = ref.current
-      const receipt = receiptNow()
-      const option = selectedOption(current)
-      if (!option) return null
-      const receiptHash = current.match.receiptHash
-      const problem =
-        receiptHash === null || (current.file !== null && current.file.hash !== receiptHash)
-          ? 'mismatch'
-          : proofTextProblem(option.attestation.message, {
-              wallet: wallet.address,
-              payment: option.candidate.payment.signature,
-              receiptHash,
-              // A test build's own receipts are matched against the sample's payer: their texts say sample too.
-              sample: current.source === 'sample' || AppConfig.demoPayer,
-            })
-      if (problem !== null || receiptHash === null) {
-        dispatch({
-          type: 'signing',
-          state: 'error',
-          error: problem === 'other_wallet' ? ERRORS.otherWallet : ERRORS.proofMismatch,
-        })
-        return null
-      }
-      // The receipt file reaches CostSnap before the wallet is asked: a proof must never name a file it does not hold.
-      const known = current.source === 'sample' ? null : uploads.current.get(receiptHash)
-      if (current.source !== 'sample' && !(known?.outcome?.ok === true)) {
-        dispatch({ type: 'signing', state: 'uploading' })
-      }
-      const uploaded = await upload(option, receipt)
-      if (!uploaded.ok) {
-        dispatch({ type: 'signing', state: 'error', error: uploaded.error })
-        return null
-      }
-      dispatch({ type: 'signing', state: 'awaiting_wallet' })
-      let signature: Uint8Array
+      if (signing.current) return null
+      signing.current = true
       try {
-        signature = await wallet.signMessage(utf8.encode(option.attestation.message))
-      } catch (err) {
-        dispatch({ type: 'signing', state: 'error', error: walletError(err) })
-        return null
-      }
-      dispatch({ type: 'signing', state: 'sending' })
-      const res: AttestResponse = await attestWithReceipt(
-        () =>
-          api.attest({
-            wallet: wallet.address,
-            message: option.attestation.message,
-            token: option.attestation.token,
-            signature: fromUint8Array(signature),
-          }),
-        async () => {
-          // The server has not got the file after all: upload it again, then send the same signed text once more.
+        // Everything the proof is about is taken now: the screens may move on while the wallet and Solana answer.
+        const run = signRun.current
+        const current = ref.current
+        const receipt = receiptNow()
+        const option = selectedOption(current)
+        if (!option) return null
+        const payment = option.candidate.payment.signature
+        const receiptHash = current.match.receiptHash
+        const problem =
+          receiptHash === null || (current.file !== null && current.file.hash !== receiptHash)
+            ? 'mismatch'
+            : proofTextProblem(option.attestation.message, {
+                wallet: wallet.address,
+                payment,
+                receiptHash,
+                // A test build's own receipts are matched against the sample's payer: their texts say sample too.
+                sample: current.source === 'sample' || AppConfig.demoPayer,
+              })
+        if (problem !== null || receiptHash === null) {
+          dispatch({
+            type: 'signing',
+            state: 'error',
+            error: problem === 'other_wallet' ? ERRORS.otherWallet : ERRORS.proofMismatch,
+          })
+          return null
+        }
+        // The receipt file reaches CostSnap before the wallet is asked: a proof never names a file it does not hold.
+        const known = current.source === 'sample' ? null : uploads.current.get(receiptHash)
+        if (current.source !== 'sample' && !(known?.outcome?.ok === true)) {
           dispatch({ type: 'signing', state: 'uploading' })
-          const again = await upload(option, receipt, true)
-          if (again.ok) dispatch({ type: 'signing', state: 'sending' })
-          return again
-        },
-      )
-      if (!res.ok) {
-        dispatch({ type: 'signing', state: 'error', error: res.error })
-        return null
+        }
+        const uploaded = await upload(option, receipt)
+        // Left while the file was on its way (another payment, another receipt, the result closed): the wallet is not
+        // asked for this proof, and the screens show something else now, so nothing is said either.
+        if (run !== signRun.current || ref.current.selected !== payment) return null
+        if (!uploaded.ok) {
+          dispatch({ type: 'signing', state: 'error', error: uploaded.error })
+          return null
+        }
+        dispatch({ type: 'signing', state: 'awaiting_wallet' })
+        let signature: Uint8Array
+        try {
+          signature = await wallet.signMessage(utf8.encode(option.attestation.message))
+        } catch (err) {
+          dispatch({ type: 'signing', state: 'error', error: walletError(err) })
+          return null
+        }
+        dispatch({ type: 'signing', state: 'sending' })
+        const res: AttestResponse = await attestWithReceipt(
+          () =>
+            api.attest({
+              wallet: wallet.address,
+              message: option.attestation.message,
+              token: option.attestation.token,
+              signature: fromUint8Array(signature),
+            }),
+          async () => {
+            // The server has not got the file after all: upload it again, then send the same signed text once more.
+            dispatch({ type: 'signing', state: 'uploading' })
+            const again = await upload(option, receipt, true)
+            if (again.ok) dispatch({ type: 'signing', state: 'sending' })
+            return again
+          },
+        )
+        if (!res.ok) {
+          dispatch({ type: 'signing', state: 'error', error: res.error })
+          return null
+        }
+        // Said only when known: the bundled sample, or a file the server asked for and then checked in on this phone.
+        // A "stored" at the first ask may also come from a server that keeps no files; the server's list tells later.
+        const fileStored = current.source === 'sample' || confirmedFiles.current.has(receiptHash)
+        const proof: KeptProof = {
+          id: res.signature,
+          signature: res.signature,
+          network: res.network,
+          verifyUrl: res.verifyUrl,
+          createdAt: res.createdAt,
+          receiptHash,
+          valuation: option.valuation,
+          signer: wallet.address,
+          ...(fileStored ? { fileStored: true } : {}),
+          // What the signed text says, so the proof is worded as a sample later on (the email) whatever its merchant.
+          sample: proofTextIsSample(option.attestation.message),
+        }
+        written.current = proof
+        try {
+          await saveProof(proof)
+        } catch (err) {
+          // The proof is on chain; only the list on this phone missed it.
+          console.warn('save proof', err)
+        }
+        dispatch({ type: 'signing', state: 'idle' })
+        return proof
+      } finally {
+        signing.current = false
       }
-      // Said only when known: the bundled sample, or a file the server asked for and then checked in on this phone.
-      // A "stored" at the first ask could also come from a server that keeps no files; the server's list tells later.
-      const fileStored = current.source === 'sample' || confirmedFiles.current.has(receiptHash)
-      const proof: Proof = {
-        id: res.signature,
-        signature: res.signature,
-        network: res.network,
-        verifyUrl: res.verifyUrl,
-        createdAt: res.createdAt,
-        receiptHash,
-        valuation: option.valuation,
-        signer: wallet.address,
-        ...(fileStored ? { fileStored: true } : {}),
-      }
-      written.current = proof
-      try {
-        await saveProof(proof)
-      } catch (err) {
-        // The proof is on chain; only the list on this phone missed it.
-        console.warn('save proof', err)
-      }
-      dispatch({ type: 'signing', state: 'idle' })
-      return proof
     },
     [upload, receiptNow],
   )
 
+  const leaveResult = useCallback(() => {
+    signRun.current++
+    dispatch({ type: 'leave-result' })
+  }, [])
+
   const reset = useCallback(() => {
     readRun.current++
+    newSelection()
     manualText.current = null
     dispatch({ type: 'reset' })
-  }, [])
+  }, [newSelection])
 
   const lastProof = useCallback(() => written.current, [])
 
@@ -385,8 +448,10 @@ export function FlowProvider({ children }: PropsWithChildren) {
       lookUpPayment,
       select,
       selected: selectedOption(state),
+      confirmSelection,
       prepareUpload,
       sign,
+      leaveResult,
       lastProof,
       reset,
     }),
@@ -400,8 +465,10 @@ export function FlowProvider({ children }: PropsWithChildren) {
       match,
       lookUpPayment,
       select,
+      confirmSelection,
       prepareUpload,
       sign,
+      leaveResult,
       lastProof,
       reset,
     ],

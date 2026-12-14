@@ -142,6 +142,8 @@ export default function SettingsRoute() {
       }}
       onRefresh={() => void reload()}
       onDisconnect={() => {
+        // Held while a sign-in runs, as the screen shows: its answer comes first.
+        if (session === 'signing_in') return
         const label = walletState.label ?? 'this wallet'
         Alert.alert(
           'Disconnect wallet',

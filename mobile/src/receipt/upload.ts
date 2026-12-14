@@ -75,6 +75,16 @@ export const UPLOAD_FAILED_ERROR: UiError = {
   retryable: true,
 }
 
+/** Storage answered, and kept refusing the file (a link it does not take, or no right to write): not the connection. */
+export const UPLOAD_REFUSED_ERROR: UiError = {
+  kind: 'unknown',
+  message: 'CostSnap storage did not accept the receipt file. Try again in a few minutes.',
+  retryable: true,
+}
+
+/** Storage statuses that say no to the upload itself; the connection works when one comes back. */
+const REFUSED = new Set([400, 401, 403])
+
 /* ---------- The upload ---------- */
 
 /** The answer storage gave to a PUT. */
@@ -109,15 +119,19 @@ function storageStatus(answer: PutAnswer): number {
 
 /**
  * Asks the server whether it holds the file a prepared text names; when it hands out a link, PUTs the file there and
- * asks again, at most `rounds` times. An object already there (409) is the server's to check, so it is asked again.
+ * asks again. At most `rounds` PUTs, and each one is followed by an ask, so a file that arrived with the last PUT is
+ * still seen. An object already there (409) is the server's to check, so it is asked again.
  */
 export async function ensureUploaded(text: UploadRequest, deps: UploadDeps, rounds = 3): Promise<UploadOutcome> {
-  let asked = false
-  for (let round = 0; round < rounds; round++) {
+  let puts = 0
+  // The status storage gave the last PUT.
+  let last = 0
+  for (;;) {
     const res = await deps.upload(text)
     if (!res.ok) return { ok: false, error: res.error }
-    if (res.stored) return { ok: true, confirmed: asked }
-    asked = true
+    if (res.stored) return { ok: true, confirmed: puts > 0 }
+    if (puts >= rounds) break
+    puts++
     let answer: PutAnswer
     try {
       answer = await deps.put(res.uploadUrl)
@@ -125,9 +139,13 @@ export async function ensureUploaded(text: UploadRequest, deps: UploadDeps, roun
       console.warn('receipt upload', err instanceof Error ? err.message : 'failed')
       return { ok: false, error: NETWORK_ERROR }
     }
-    const status = answer.status >= 200 && answer.status < 300 ? answer.status : storageStatus(answer)
-    if (status === 413) return { ok: false, error: RECEIPT_TOO_LARGE_ERROR }
-    if (status === 415) return { ok: false, error: RECEIPT_TYPE_ERROR }
+    last = answer.status >= 200 && answer.status < 300 ? answer.status : storageStatus(answer)
+    if (last === 413) return { ok: false, error: RECEIPT_TOO_LARGE_ERROR }
+    if (last === 415) return { ok: false, error: RECEIPT_TYPE_ERROR }
+  }
+  if (REFUSED.has(last)) {
+    console.warn('receipt upload refused', last)
+    return { ok: false, error: UPLOAD_REFUSED_ERROR }
   }
   return { ok: false, error: UPLOAD_FAILED_ERROR }
 }

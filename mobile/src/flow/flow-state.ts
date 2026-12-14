@@ -69,6 +69,7 @@ export type FlowAction =
   | { type: 'match-failed'; key: string; error: UiError }
   | { type: 'select'; signature: string }
   | { type: 'signing'; state: ResultScreenProps['signing']; error?: UiError | null }
+  | { type: 'leave-result' }
   | { type: 'reset' }
 
 function steps(active: number, failed = false): ReadingStep[] {
@@ -147,6 +148,10 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
       return { ...state, selected: action.signature, signing: 'idle', signError: null }
     case 'signing':
       return { ...state, signing: action.state, signError: action.error ?? null }
+    case 'leave-result':
+      // A signing still saving the receipt stops when its result is left (the wallet is not asked); one that reached
+      // the wallet or Solana goes on and says how it ended.
+      return state.signing === 'uploading' ? { ...state, signing: 'idle', signError: null } : state
     case 'reset':
       return initialState
   }

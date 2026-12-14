@@ -65,8 +65,8 @@ describe("Gallery", () => {
       }
     }
 
-    // 10 screens with 49 states in all (Errors has one), each with both datasets.
-    expect(rendered).toBe(98);
+    // 10 screens with 50 states in all (Errors has one), each with both datasets.
+    expect(rendered).toBe(100);
     expect(consoleError).not.toHaveBeenCalled();
     await screen.unmount();
   });
@@ -106,6 +106,8 @@ describe("Gallery", () => {
     await fireEvent.press(screen.getByTestId("gallery-screen-Result"));
     await fireEvent.press(screen.getByTestId("gallery-variant-uploading"));
     expect(screen.getByText("Saving the receipt…")).toBeTruthy();
+    await fireEvent.press(screen.getByTestId("gallery-variant-sample_file"));
+    expect(screen.getByText(/The sample receipt is a public file that comes with the app; nothing is uploaded\./)).toBeTruthy();
 
     await screen.unmount();
   });

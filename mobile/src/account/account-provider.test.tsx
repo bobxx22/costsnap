@@ -34,9 +34,10 @@ const signInText = (address: string) =>
     'Signing this only signs you in to CostSnap. It moves no funds and costs nothing.',
   ].join('\n')
 
-type Handler = (body: Record<string, unknown>, headers: Record<string, string>) => { status?: number; body: unknown }
+type Answer = { status?: number; body: unknown }
+type Handler = (body: Record<string, unknown>, headers: Record<string, string>) => Answer | Promise<Answer>
 
-/** The server: one handler per path; every request is recorded. */
+/** The server: one handler per path (it may take its time); every request is recorded. */
 function serve(routes: Record<string, Handler>) {
   const requests: { path: string; body: Record<string, unknown>; headers: Record<string, string> }[] = []
   vi.stubGlobal(
@@ -47,11 +48,18 @@ function serve(routes: Record<string, Handler>) {
       const headers = init.headers as Record<string, string>
       requests.push({ path, body, headers })
       const handler = routes[path]
-      const answer = handler ? handler(body, headers) : { status: 404, body: 'Not found' }
+      const answer = handler ? await handler(body, headers) : { status: 404, body: 'Not found' }
       return { status: answer.status ?? 200, json: async () => answer.body }
     }),
   )
   return requests
+}
+
+/** A promise held until `open` is called. */
+function gate() {
+  let open: () => void = () => {}
+  const held = new Promise<void>((resolve) => (open = resolve))
+  return { held, open }
 }
 
 const SESSION = 'v1.eyJ3Ijoid2FsbGV0In0.mac'
@@ -125,6 +133,73 @@ describe('AccountProvider', () => {
     expect(failure).toMatchObject({ kind: 'sign_rejected' })
     expect(hook.result.current.session).toBe('signed_out')
     expect(await SecureStore.getItemAsync(KEY)).toBeNull()
+  })
+
+  it('keeps no session when the wallet is disconnected while the sign-in is being checked', async () => {
+    const verify = gate()
+    const requests = serve({
+      '/api/auth/challenge': () => ({ body: { ok: true, message: signInText(WALLET), token: 'seal' } }),
+      '/api/auth/verify': async () => {
+        await verify.held
+        return { body: verified }
+      },
+      '/api/me': () => ({ body: { ok: true, account: accountSignedIn } }),
+    })
+    const hook = await renderHook(() => useAccount(), { wrapper })
+    let signingIn: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      signingIn = hook.result.current.signIn()
+    })
+    await waitFor(() => expect(requests.some((r) => r.path === '/api/auth/verify')).toBe(true))
+    expect(hook.result.current.session).toBe('signing_in')
+
+    // Disconnect: signed out, then the wallet goes; only then does the server answer.
+    await act(() => hook.result.current.signOut())
+    wallet.current = { ...wallet.current, account: undefined }
+    await hook.rerender({})
+    await act(async () => {
+      verify.open()
+      expect(await signingIn).toBeNull()
+    })
+    expect(await SecureStore.getItemAsync(KEY)).toBeNull()
+    expect(hook.result.current.session).toBe('signed_out')
+
+    // The same wallet connects again: nothing signs it in without a new signature.
+    wallet.current = { ...wallet.current, account: { address: WALLET, label: 'Wallet' } }
+    await hook.rerender({})
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(hook.result.current.session).toBe('signed_out')
+    expect(requests.some((r) => r.path === '/api/me')).toBe(false)
+  })
+
+  it('clears a session that was being written when the wallet signed out', async () => {
+    serve({
+      '/api/auth/challenge': () => ({ body: { ok: true, message: signInText(WALLET), token: 'seal' } }),
+      '/api/auth/verify': () => ({ body: verified }),
+    })
+    const write = gate()
+    const store = vi.mocked(SecureStore.setItemAsync)
+    store.mockClear()
+    const realWrite = store.getMockImplementation()!
+    store.mockImplementationOnce(async (key, value) => {
+      await write.held
+      await realWrite(key, value)
+    })
+    const hook = await renderHook(() => useAccount(), { wrapper })
+    let signingIn: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      signingIn = hook.result.current.signIn()
+    })
+    await waitFor(() => expect(store).toHaveBeenCalled())
+    await act(() => hook.result.current.signOut())
+    await act(async () => {
+      write.open()
+      expect(await signingIn).toBeNull()
+    })
+    expect(await SecureStore.getItemAsync(KEY)).toBeNull()
+    expect(hook.result.current.session).toBe('signed_out')
   })
 
   it('signs in again with the kept session and loads the account with it', async () => {

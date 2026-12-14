@@ -113,6 +113,17 @@ describe('Settings route', () => {
     await screen.unmount()
   })
 
+  it('does not disconnect while a sign-in runs', async () => {
+    const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {})
+    account.current = signedIn({ session: 'signing_in', account: null }) as unknown as Record<string, unknown>
+    const screen = await render(<SettingsRoute />)
+    await fireEvent.press(screen.getByText('Disconnect wallet'))
+    expect(alert).not.toHaveBeenCalled()
+    expect(current().signOut).not.toHaveBeenCalled()
+    expect(wallet.current.disconnect).not.toHaveBeenCalled()
+    await screen.unmount()
+  })
+
   it('opens the identity check and comes back to costsnap://identity-done, then reloads the account', async () => {
     account.current = signedIn({ account: accountNew }) as unknown as Record<string, unknown>
     const screen = await render(<SettingsRoute />)

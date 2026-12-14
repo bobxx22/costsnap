@@ -5,6 +5,7 @@ import type { ProofFileResponse } from '../api/types'
 import type { Proof } from '../design/contract'
 import { sha256Hex } from '../receipt/files'
 import { emailRecipients } from '../settings/email'
+import type { KeptProof } from '../storage/proofs'
 import { proofEmailBody, proofEmailSubject } from './proof-email'
 
 /** Names keepReceipt gives the receipt in hand: "<sha256>.<ext>" in the app's documents. */
@@ -82,7 +83,7 @@ export async function receiptAttachment(
  * Opens an email with the proof: to the saved address, with the receipt file attached when there is one. Without a
  * mail app, the share sheet gets the text instead.
  */
-export async function emailProof(proof: Proof, to: string, attachment: string | null): Promise<'mail' | 'share'> {
+export async function emailProof(proof: KeptProof, to: string, attachment: string | null): Promise<'mail' | 'share'> {
   const subject = proofEmailSubject(proof)
   if (await MailComposer.isAvailableAsync().catch(() => false)) {
     await MailComposer.composeAsync({

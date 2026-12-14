@@ -3,7 +3,16 @@ import { accountSignedIn, candidates, proofStored, valuation } from '../design/m
 import type { MatchOption, MatchResponse } from './types'
 
 vi.mock('@/constants/app-config', () => ({ AppConfig: { apiUrl: 'https://costsnap.test' } }))
-const { api, checkedMatch, isProof, NETWORK_ERROR, onSessionExpired, SESSION_EXPIRED_ERROR } = await import('./client')
+const {
+  api,
+  checkedMatch,
+  isProof,
+  NETWORK_ERROR,
+  OFFLINE_ERROR,
+  onSessionExpired,
+  SESSION_EXPIRED_ERROR,
+  UNEXPECTED_ANSWER_ERROR,
+} = await import('./client')
 
 // Made-up options from the design's mock data.
 const option: MatchOption = {
@@ -123,21 +132,56 @@ describe('requests', () => {
 
   it('turns a broken error or an answer that is not JSON into a network error', async () => {
     serve({ status: 500, body: { ok: false, error: { message: 'no kind' } } })
-    expect(await api.me('s')).toEqual({ ok: false, error: NETWORK_ERROR })
+    expect(await api.me('s')).toEqual({ ok: false, error: OFFLINE_ERROR })
     serve({ status: 502, body: '<html>' })
-    expect(await api.me('s')).toEqual({ ok: false, error: NETWORK_ERROR })
+    expect(await api.me('s')).toEqual({ ok: false, error: OFFLINE_ERROR })
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
         throw new TypeError('Network request failed')
       }),
     )
-    expect(await api.me('s')).toEqual({ ok: false, error: NETWORK_ERROR })
+    expect(await api.me('s')).toEqual({ ok: false, error: OFFLINE_ERROR })
+  })
+
+  it('says the receipt is kept only on the calls about the receipt in hand', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Network request failed')
+      }),
+    )
+    const receiptCalls = [
+      api.read({ mime: 'image/jpeg', data: 'AAAA', timeZone: 'Europe/Kyiv' }),
+      api.match({ wallet: 'W', receipt: valuation.receipt, receiptHash: 'a'.repeat(64), sample: false }),
+      api.upload({ message: 'm', token: 't' }),
+      api.attest({ wallet: 'W', message: 'm', token: 't', signature: 's' }),
+    ]
+    for (const res of await Promise.all(receiptCalls)) expect(res).toEqual({ ok: false, error: NETWORK_ERROR })
+    const otherCalls = [
+      api.challenge('W'),
+      api.verify({ wallet: 'W', message: 'm', token: 't', signature: 's' }),
+      api.me('s'),
+      api.proofs('s'),
+      api.proofFile('s', 'sig'),
+      api.telegramLink('s'),
+      api.telegramSettings('s', { autoSend: true }),
+      api.telegramSend('s', 'sig'),
+      api.identityStart('s'),
+      api.export('s', { deliver: 'download' }),
+    ]
+    for (const res of await Promise.all(otherCalls)) {
+      expect(res).toEqual({ ok: false, error: OFFLINE_ERROR })
+      expect(res.ok ? '' : res.error.message).not.toMatch(/receipt/i)
+    }
   })
 })
 
 describe('shape checks of the new answers', () => {
+  /** A receipt call's answer it cannot use: told as a lost connection, the receipt is kept. */
   const unusable = { ok: false, error: NETWORK_ERROR }
+  /** Any other call's answer it cannot use: the connection is not blamed. */
+  const unexpected = { ok: false, error: UNEXPECTED_ANSWER_ERROR }
 
   it('upload: stored, or an https link to put the file to', async () => {
     const req = { message: 'm', token: 't' }
@@ -162,11 +206,11 @@ describe('shape checks of the new answers', () => {
     serve({ body: good })
     expect(await api.verify(req)).toEqual(good)
     serve({ body: { ...good, account: { ...accountSignedIn, features: undefined } } })
-    expect(await api.verify(req)).toEqual(unusable)
+    expect(await api.verify(req)).toEqual(unexpected)
     serve({ body: { ...good, session: '' } })
-    expect(await api.verify(req)).toEqual(unusable)
+    expect(await api.verify(req)).toEqual(unexpected)
     serve({ body: { ok: true, message: 'm' } })
-    expect(await api.challenge('W')).toEqual(unusable)
+    expect(await api.challenge('W')).toEqual(unexpected)
   })
 
   it('account: identity statuses and Telegram fields are checked', async () => {
@@ -178,7 +222,7 @@ describe('shape checks of the new answers', () => {
     ]
     for (const account of broken) {
       serve({ body: { ok: true, account } })
-      expect(await api.me('s')).toEqual(unusable)
+      expect(await api.me('s')).toEqual(unexpected)
     }
   })
 
@@ -198,7 +242,7 @@ describe('shape checks of the new answers', () => {
       `https://explorer.solana.com/tx/${valuation.payment.signature}`,
     )
     serve({ body: { ok: true, proofs: 'none' } })
-    expect(await api.proofs('s')).toEqual(unusable)
+    expect(await api.proofs('s')).toEqual(unexpected)
     expect(isProof(lookalike)).toBe(true)
     expect(isProof({ ...lookalike, fileStored: 'yes' })).toBe(false)
     expect(isProof({ ...lookalike, network: 'testnet' })).toBe(false)
@@ -209,7 +253,7 @@ describe('shape checks of the new answers', () => {
     serve({ body: good })
     expect(await api.proofFile('s', 'sig')).toEqual(good)
     serve({ body: { ...good, url: 'javascript:alert(1)' } })
-    expect(await api.proofFile('s', 'sig')).toEqual(unusable)
+    expect(await api.proofFile('s', 'sig')).toEqual(unexpected)
   })
 
   it('Telegram: only a t.me bot link with a start code is ever opened', async () => {
@@ -223,17 +267,17 @@ describe('shape checks of the new answers', () => {
       'http://t.me/costsnap_bot?start=abc',
     ]) {
       serve({ body: { ...good, url } })
-      expect(await api.telegramLink('s')).toEqual(unusable)
+      expect(await api.telegramLink('s')).toEqual(unexpected)
     }
     const telegram = { linked: true, username: '@me', autoSend: false }
     serve({ body: { ok: true, telegram } })
     expect(await api.telegramSettings('s', { autoSend: false })).toEqual({ ok: true, telegram })
     serve({ body: { ok: true, telegram: { linked: true } } })
-    expect(await api.telegramSettings('s', { unlink: true })).toEqual(unusable)
+    expect(await api.telegramSettings('s', { unlink: true })).toEqual(unexpected)
     serve({ body: { ok: true, sent: true } })
     expect(await api.telegramSend('s', 'sig')).toEqual({ ok: true, sent: true })
     serve({ body: { ok: true } })
-    expect(await api.telegramSend('s', 'sig')).toEqual(unusable)
+    expect(await api.telegramSend('s', 'sig')).toEqual(unexpected)
   })
 
   it('identity: an https link or none, with the check', async () => {
@@ -243,7 +287,7 @@ describe('shape checks of the new answers', () => {
     serve({ body: { ok: true, url: null, identity: { ...identity, status: 'approved' } } })
     expect((await api.identityStart('s')).ok).toBe(true)
     serve({ body: { ok: true, url: 'costsnap://identity-done', identity } })
-    expect(await api.identityStart('s')).toEqual(unusable)
+    expect(await api.identityStart('s')).toEqual(unexpected)
   })
 
   it('export: a count and an https link or none', async () => {
@@ -252,7 +296,7 @@ describe('shape checks of the new answers', () => {
     serve({ body: { ok: true, count: 12, url: null, expiresAt: null } })
     expect((await api.export('s', { deliver: 'telegram' })).ok).toBe(true)
     serve({ body: { ok: true, count: '12', url: null, expiresAt: null } })
-    expect(await api.export('s', { deliver: 'telegram' })).toEqual(unusable)
+    expect(await api.export('s', { deliver: 'telegram' })).toEqual(unexpected)
   })
 })
 

@@ -17,6 +17,15 @@ describe('redirectSystemPath', () => {
     expect(redirectSystemPath({ path: 'costsnap://identity-done', initial: true })).toBe('/settings')
   })
 
+  it('never opens a screen in the middle of a proof from outside', () => {
+    for (const route of ['reading', 'review', 'match', 'result']) {
+      expect(open(`costsnap://${route}`)).toBe('/')
+      expect(open(`/${route}`)).toBe('/')
+      expect(redirectSystemPath({ path: `costsnap://${route}/`, initial: true })).toBe('/')
+    }
+    expect(open('costsnap://capture')).toBe('/capture')
+  })
+
   it('starts at Home for anything else, such as a share intent', () => {
     expect(open('content://media/external/images/1')).toBe('/')
     expect(open('costsnap://nowhere')).toBe('/')

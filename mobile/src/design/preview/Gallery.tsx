@@ -92,6 +92,7 @@ const SETTINGS_LABELS: Record<SettingsStateId, string> = {
 const SCREEN_VARIANTS: Record<ScreenKey, VariantDef[]> = {
   Result: [
     { id: "idle", label: "Idle" },
+    { id: "sample_file", label: "Sample file" },
     { id: "uploading", label: "Saving receipt" },
     { id: "awaiting_wallet", label: "Awaiting wallet" },
     { id: "sending", label: "Sending" },
@@ -403,6 +404,7 @@ export function Gallery() {
             valuation={activeValuation}
             signing={signing}
             error={variantId === "error" ? mockErrors.sign_rejected : null}
+            sampleFile={variantId === "sample_file"}
             onSign={log("onSign")}
             onBack={log("onBack")}
           />

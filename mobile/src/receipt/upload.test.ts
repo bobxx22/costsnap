@@ -8,6 +8,7 @@ import {
   RECEIPT_TYPE_ERROR,
   sniffReceipt,
   UPLOAD_FAILED_ERROR,
+  UPLOAD_REFUSED_ERROR,
   type PutAnswer,
   type UploadOutcome,
 } from './upload'
@@ -77,6 +78,37 @@ describe('ensureUploaded', () => {
     const d = deps([link, link, link, link])
     expect(await ensureUploaded(text, d)).toEqual({ ok: false, error: UPLOAD_FAILED_ERROR })
     expect(d.put).toHaveBeenCalledTimes(3)
+    // The last PUT is asked about too.
+    expect(d.upload).toHaveBeenCalledTimes(4)
+  })
+
+  it('asks once more after the last PUT, so a file that arrived with it is seen', async () => {
+    const outage = { status: 503, body: 'Service Unavailable' }
+    const d = deps([link, link, link, stored], [outage, outage, { status: 200, body: '{}' }])
+    expect(await ensureUploaded(text, d)).toEqual({ ok: true, confirmed: true })
+    expect(d.put).toHaveBeenCalledTimes(3)
+    expect(d.upload).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not blame the connection when storage keeps refusing the file', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const refusals: PutAnswer[] = [
+      { status: 400, body: '{"statusCode":"403","error":"Unauthorized","message":"row-level security"}' },
+      { status: 400, body: '{"statusCode":"400","error":"InvalidJWT","message":"invalid token"}' },
+      { status: 401, body: 'Unauthorized' },
+    ]
+    for (const refusal of refusals) {
+      const d = deps([link, link, link, link], [refusal, refusal, refusal])
+      const outcome = await ensureUploaded(text, d)
+      expect(outcome).toEqual({ ok: false, error: UPLOAD_REFUSED_ERROR })
+      expect(d.upload).toHaveBeenCalledTimes(4)
+    }
+    expect(UPLOAD_REFUSED_ERROR.kind).not.toBe('network')
+    expect(UPLOAD_REFUSED_ERROR.message).not.toMatch(/connection/i)
+    // Refused, then a passing outage at the end: that may well be the connection.
+    const d = deps([link, link, link, link], [refusals[0]!, refusals[0]!, { status: 502, body: 'Bad Gateway' }])
+    expect(await ensureUploaded(text, d)).toEqual({ ok: false, error: UPLOAD_FAILED_ERROR })
+    warn.mockRestore()
   })
 
   it("passes the server's own errors through", async () => {

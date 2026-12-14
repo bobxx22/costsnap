@@ -392,7 +392,8 @@ export function FlowProvider({ children }: PropsWithChildren) {
         }
         // Said only when known: the bundled sample, or a file the server asked for and then checked in on this phone.
         // A "stored" at the first ask may also come from a server that keeps no files; the server's list tells later.
-        const fileStored = current.source === 'sample' || confirmedFiles.current.has(receiptHash)
+        // The sample's file is public and never uploaded, so the proof does not claim CostSnap holds it.
+        const fileStored = current.source !== 'sample' && confirmedFiles.current.has(receiptHash)
         const proof: KeptProof = {
           id: res.signature,
           signature: res.signature,

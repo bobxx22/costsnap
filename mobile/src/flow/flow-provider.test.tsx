@@ -306,6 +306,8 @@ describe('FlowProvider', () => {
     expect(api.upload).not.toHaveBeenCalled()
     expect(putReceipt).not.toHaveBeenCalled()
     // Its text says sample: the proof keeps that, so it is worded as one later on.
-    expect(proof).toMatchObject({ receiptHash: SAMPLE_HASH, signer: WALLET, fileStored: true, sample: true })
+    expect(proof).toMatchObject({ receiptHash: SAMPLE_HASH, signer: WALLET, sample: true })
+    // The sample's file is public and never uploaded: the proof does not say CostSnap holds it.
+    expect(proof).not.toHaveProperty('fileStored')
   })
 })

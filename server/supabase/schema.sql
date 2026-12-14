@@ -1,11 +1,13 @@
 -- CostSnap database: request limits and the reading budget (part 1), receipt files, proofs, the activity log,
--- sign-in, Telegram delivery and identity checks (part 2), and the two private storage buckets.
+-- sign-in, Telegram delivery and identity checks (part 2), which wallets hold which receipt file and the uploads
+-- still being checked (part 3), and the two private storage buckets.
 --
 -- Part 1 stores, per request, its kind, its time and salted hashes of the device id, the IP network and the
 -- wallet; per paid reading, its time and its cost in USD. The server derives the salt from its own secret.
 -- Part 2 stores what a dispute about a proof needs: the receipt file itself (in the private bucket), what was
 -- read from it, what the person changed, which payments were offered and which one was signed, with salted
--- hashes of the device and the network. See the privacy page for what is kept and for how long.
+-- hashes of the device and the network. See the privacy page for what is kept and for how long; the daily
+-- clean-up (GET /api/cron/purge) deletes what is due.
 --
 -- Every table and function starts with costsnap_, so the database can be shared with another project.
 -- Apply with `node scripts/migrate.mjs <env file>` (or paste into the SQL editor); running it again changes nothing.
@@ -22,7 +24,7 @@ create table if not exists public.costsnap_limit_events (
 -- The kinds, set apart so that running this file again also updates the list on an existing table.
 alter table public.costsnap_limit_events drop constraint if exists costsnap_limit_events_kind_check;
 alter table public.costsnap_limit_events add constraint costsnap_limit_events_kind_check
-  check (kind in ('read', 'match', 'sample_match', 'attest', 'sample_attest'));
+  check (kind in ('read', 'match', 'sample_match', 'attest', 'sample_attest', 'upload'));
 
 create index if not exists costsnap_limit_events_kind_at
   on public.costsnap_limit_events (kind, at desc);
@@ -65,7 +67,7 @@ declare
   v_since timestamptz;
   v_count bigint;
 begin
-  if p_kind is null or p_kind not in ('read', 'match', 'sample_match', 'attest', 'sample_attest') then
+  if p_kind is null or p_kind not in ('read', 'match', 'sample_match', 'attest', 'sample_attest', 'upload') then
     raise exception 'costsnap_take_limit: unknown kind';
   end if;
   if p_rules is null or jsonb_typeof(p_rules) <> 'array' then
@@ -141,8 +143,7 @@ begin
 end $$;
 
 -- Delete counters and spend records older than 30 days; returns how many rows went.
--- Run it by hand, or every night where the pg_cron extension is enabled:
---   select cron.schedule('costsnap-purge', '17 3 * * *', 'select public.costsnap_purge_old_events()');
+-- The daily clean-up (GET /api/cron/purge, called by Vercel's cron) runs it.
 create or replace function public.costsnap_purge_old_events()
 returns bigint
 language plpgsql security definer set search_path = '' as $$
@@ -170,8 +171,9 @@ grant execute on function public.costsnap_purge_old_events() to service_role;
 -- Part 2 (v2, 13 Dec 2026)
 -- ---------------------------------------------------------------------------------------------------------------
 
--- Receipt files the server holds, one row per file, written only after the server read the stored file back and
--- checked its SHA-256. The file itself is in the bucket costsnap-receipts under its hash.
+-- Receipt files the server holds, one row per file, written only after the server checked the uploaded bytes and
+-- stored them itself in the bucket costsnap-receipts under their SHA-256. Which wallets may see a file is in
+-- costsnap_receipt_holders (part 3): never the hash alone.
 create table if not exists public.costsnap_receipt_files (
   sha256 text primary key check (sha256 ~ '^[0-9a-f]{64}$'),
   bytes bigint not null check (bytes > 0),
@@ -298,8 +300,8 @@ end $$;
 revoke execute on function public.costsnap_take_telegram_code(text) from public, anon, authenticated;
 grant execute on function public.costsnap_take_telegram_code(text) to service_role;
 
--- Housekeeping for part 2: link codes and sign-in nonces older than a day, prepared texts older than 30 days.
--- Receipt files, proofs and the activity log are kept for five years (see the privacy page).
+-- Housekeeping for part 2: link codes and sign-in nonces older than a day, prepared texts older than 30 days, the
+-- activity log after five years. The daily clean-up runs it, and deletes receipt files, holders and proofs itself.
 create or replace function public.costsnap_purge_part2()
 returns bigint
 language plpgsql security definer set search_path = '' as $$
@@ -320,8 +322,8 @@ end $$;
 revoke execute on function public.costsnap_purge_part2() from public, anon, authenticated;
 grant execute on function public.costsnap_purge_part2() to service_role;
 
--- Private buckets: receipt files under their SHA-256, and export ZIPs (deleted by the server after an hour).
--- text/plain is a receipt typed by hand: the exact text the app hashed.
+-- Private buckets: receipt files under their SHA-256 (and uploads still being checked under incoming/), and export
+-- ZIPs (deleted by the server after an hour). text/plain is a receipt typed by hand: the exact text the app hashed.
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('costsnap-receipts', 'costsnap-receipts', false, 26214400,
         array['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf', 'text/plain'])
@@ -331,3 +333,43 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values ('costsnap-exports', 'costsnap-exports', false, 209715200, array['application/zip'])
 on conflict (id) do update
   set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Part 3 (v3 fixes, 14 Dec 2026)
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- Who holds a receipt file: one row per wallet whose own upload of that file the server read back and checked.
+-- A file is served for a proof only when the proof's signer holds it; knowing its SHA-256, which every proof makes
+-- public, is not enough. verified_at is when that wallet's upload was checked.
+create table if not exists public.costsnap_receipt_holders (
+  sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'),
+  wallet text not null,
+  verified_at timestamptz not null default now(),
+  primary key (sha256, wallet)
+);
+create index if not exists costsnap_receipt_holders_wallet on public.costsnap_receipt_holders (wallet);
+create index if not exists costsnap_receipt_holders_verified on public.costsnap_receipt_holders (verified_at);
+
+-- Files held before this table existed: their first uploader holds them.
+insert into public.costsnap_receipt_holders (sha256, wallet, verified_at)
+  select sha256, first_wallet, stored_at from public.costsnap_receipt_files
+  on conflict do nothing;
+
+-- Upload links handed out: the phone may only write incoming/<wallet>/<SHA-256>, never the path a checked file is
+-- kept under. The daily clean-up deletes these objects and rows three hours after the latest link (links last two).
+create table if not exists public.costsnap_staging (
+  path text primary key,
+  wallet text not null,
+  sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz not null default now()
+);
+create index if not exists costsnap_staging_created on public.costsnap_staging (created_at);
+
+-- For the clean-up: files and proofs by age.
+create index if not exists costsnap_receipt_files_stored on public.costsnap_receipt_files (stored_at);
+create index if not exists costsnap_proofs_written on public.costsnap_proofs (written_at);
+
+alter table public.costsnap_receipt_holders enable row level security;
+alter table public.costsnap_staging enable row level security;
+revoke all on table public.costsnap_receipt_holders, public.costsnap_staging from public, anon, authenticated;
+grant select, insert, update, delete on table public.costsnap_receipt_holders, public.costsnap_staging to service_role;

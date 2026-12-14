@@ -5,7 +5,7 @@ import { auditWith, latestRead } from "@/lib/audit";
 import type { ReceiptFields, UiError } from "@/lib/contract";
 import { MissingConfigError, env } from "@/lib/env";
 import { later } from "@/lib/later";
-import { clientKey, coinGeckoCallsAvailable, takeLimit } from "@/lib/limits";
+import { clientHashes, clientKey, coinGeckoCallsAvailable, takeLimit } from "@/lib/limits";
 import { defaultMatchDeps, runMatch, type MatchDeps } from "@/lib/match-service";
 import { savePrepared, textSha256 } from "@/lib/proof-index";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
@@ -83,9 +83,12 @@ export async function POST(req: Request) {
     return fail(BAD_REQUEST, 400);
   }
 
-  // The sample searches one fixed public payment; a search of a wallet counts against that wallet too. Searches
-  // of people's own receipts stop for the day once this instance's CoinGecko calls reach the budget; the sample,
-  // which the cache answers, keeps working.
+  // The sample searches one fixed public payment, which its own cache answers: a pasted transaction is never part of
+  // it. A lookup by signature reads and prices a new transaction, so it always counts as a search ("match") and its
+  // CoinGecko calls count against the instance's budget.
+  if (body.sample === true && body.paymentSignature !== undefined) return fail(BAD_REQUEST, 400);
+  // A search of a wallet counts against that wallet too. Searches of people's own receipts stop for the day once this
+  // instance's CoinGecko calls reach the budget; the sample, which the cache answers, keeps working.
   const sample = body.sample === true;
   // Test mode (test builds only) is answered only while the server allows it, so it can be switched off.
   if (!sample && body.demo === true && env("ALLOW_DEMO_PAYER") !== "1") return fail(DEMO_OFF, 403);
@@ -115,7 +118,8 @@ const FIELD_KEYS = ["date", "time", "timeZone", "amount", "currency", "merchant"
 
 /**
  * After the answer: keeps the fields and valuation behind each offered text (so a written proof can be filed with
- * them), and logs what was asked and offered, with the fields the person changed since the receipt was read.
+ * them), and logs what was asked and offered, with the fields the person changed since this phone read the receipt
+ * (and which reading that was).
  */
 function remember(req: Request, body: z.infer<typeof Body>, result: MatchResponse): void {
   const cfg = supabaseConfig();
@@ -123,15 +127,18 @@ function remember(req: Request, body: z.infer<typeof Body>, result: MatchRespons
   const options = result.ok ? result.options : [];
   if (options.length > 0) later(() => savePrepared(cfg, body.wallet, options), "prepared texts");
   const receiptSha256 = body.receiptHash.toLowerCase();
+  // The same salted hashes the log row gets: the reading compared with is this phone's own.
+  const from = clientHashes(clientKey(req.headers));
   auditWith(req, "match", async () => {
-    const read = await latestRead(cfg, receiptSha256).catch(() => null);
+    const read = await latestRead(cfg, receiptSha256, from).catch(() => null);
     return {
       kind: "match",
       wallet: body.wallet,
       receiptSha256,
       data: {
         fields: body.receipt,
-        edited: read ? editedFields(read.fields, body.receipt) : null,
+        edited: read ? editedFields(read.data.fields, body.receipt) : null,
+        readId: read?.id ?? null,
         sample: body.sample === true,
         demo: body.demo === true,
         paymentSignature: body.paymentSignature ?? null,

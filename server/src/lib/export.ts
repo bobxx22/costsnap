@@ -1,14 +1,16 @@
 /**
- * Export: every proof of a wallet, with the receipt files CostSnap holds for them, in one ZIP built in memory.
+ * Export: every proof of a wallet, with the receipt files the wallet holds for them, in one ZIP built in memory.
  *
  *   proofs.csv    one row per proof, newest first: UTF-8 with a byte order mark, so spreadsheet apps read it as UTF-8;
  *                 a cell a spreadsheet would run as a formula starts with ' instead
  *   proofs.json   the proofs as the app shows them, each with the exact text the wallet signed
- *   receipts/     the files, named <receipt date>_<merchant>_<first 8 hex of the SHA-256>.<type>
+ *   receipts/     the files, named <receipt date>_<merchant>_<first 8 hex of the SHA-256>.<type>, at most 60 MiB
  *   README.txt    what each file is, and how to check a proof
  *
- * A wallet may export 10 times in 24 hours. A ZIP for download is stored privately in costsnap-exports under
- * <wallet>/<UTC time>-<random>.zip for the hour its link works; every export deletes the older ones it finds.
+ * A wallet may export 10 times in 24 hours, one at a time, and an instance builds two at most at once (the files and
+ * the archive are in memory). A ZIP for download is stored privately in costsnap-exports under
+ * <wallet>/<UTC time>-<random>.zip for the hour its link works; every export deletes the older ones it finds, and the
+ * daily clean-up deletes any left.
  */
 
 import { randomBytes } from "node:crypto";
@@ -19,7 +21,7 @@ import type { Proof, UiError } from "./contract";
 import { publicBaseUrl } from "./env";
 import { DAY, HOUR, HttpError, MINUTE } from "./http";
 import { MAX_EXPORT_PROOFS, proofCountOf, proofFromRow, proofRowsOf, type ProofRow } from "./proof-index";
-import { MAX_RECEIPT_BYTES, RECEIPTS_BUCKET, receiptExtension, receiptFiles, type ReceiptFileRow } from "./receipt-store";
+import { heldFilesOf, MAX_RECEIPT_BYTES, RECEIPTS_BUCKET, receiptExtension, type HeldFile } from "./receipt-store";
 import { SAMPLE } from "./sample";
 import { download, listObjects, removeObjects, rest, signedUrl, uploadBytes, type SupabaseConfig } from "./supabase";
 
@@ -28,7 +30,9 @@ export const EXPORTS_PER_DAY = 10;
 /** How long a download link works, and how long the stored ZIP is kept for it. */
 export const EXPORT_LINK_TTL_SEC = 60 * 60;
 /** Receipt files in one archive at most, together; the others are listed in it but left out. */
-export const MAX_EXPORT_FILE_BYTES = 150 * 1024 * 1024;
+export const MAX_EXPORT_FILE_BYTES = 60 * 1024 * 1024;
+/** Exports one instance builds at once, whatever the wallets. */
+export const EXPORTS_AT_ONCE = 2;
 /** Files read from storage at once while an archive is built. */
 const DOWNLOADS_AT_ONCE = 6;
 
@@ -37,6 +41,32 @@ export const EXPORT_LIMIT: UiError = {
   message: "This wallet has made 10 exports in the last 24 hours. Try again later.",
   retryable: false,
 };
+
+export const EXPORT_BUSY: UiError = {
+  kind: "limit",
+  message: "An export is being made right now. Try again in a minute.",
+  retryable: true,
+};
+
+/* ---------- One at a time ---------- */
+
+/** Wallets whose export this instance is building. */
+const building = new Set<string>();
+
+/**
+ * Takes this instance's place for one export of the wallet, or null while that wallet already has one being made or
+ * EXPORTS_AT_ONCE are. Call the release it returns in a finally (a second call does nothing).
+ */
+export function startExport(wallet: string): (() => void) | null {
+  if (building.has(wallet) || building.size >= EXPORTS_AT_ONCE) return null;
+  building.add(wallet);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    building.delete(wallet);
+  };
+}
 
 /* ---------- 10 a day ---------- */
 
@@ -164,7 +194,7 @@ export function exportFileName(wallet: string, at: Date): string {
 /* ---------- The archive ---------- */
 
 export interface BuiltExport {
-  zip: Uint8Array;
+  zip: Uint8Array<ArrayBuffer>;
   /** Proofs in the archive. */
   count: number;
   /** Receipt files in it. */
@@ -202,8 +232,8 @@ async function pool<T>(items: T[], limit: number, task: (item: T) => Promise<voi
 }
 
 /**
- * Builds the wallet's archive: its newest 500 proofs and the receipt files CostSnap holds for them, up to 150 MiB of
- * files. Throws SupabaseError when the database or storage cannot be reached.
+ * Builds the wallet's archive: its newest 500 proofs and the receipt files the wallet holds for them (its own uploads
+ * of them were checked), up to 60 MiB of files. Throws SupabaseError when the database or storage cannot be reached.
  */
 export async function buildExport(cfg: SupabaseConfig, wallet: string, now: Date = new Date()): Promise<BuiltExport> {
   const rows = await proofRowsOf(cfg, [wallet], MAX_EXPORT_PROOFS);
@@ -214,12 +244,13 @@ export async function buildExport(cfg: SupabaseConfig, wallet: string, now: Date
     if (parsed) entries.push({ row, parsed, hash: row.receipt_sha256 ?? parsed.receiptHash, merchant: merchantOf(row) });
   }
 
-  // Which files to include: each held file once, newest proofs first, while the size allows.
-  const held = await receiptFiles(
+  // Which files to include: each file the wallet holds once, newest proofs first, while the size allows.
+  const held = await heldFilesOf(
     cfg,
+    wallet,
     entries.map((e) => e.hash).filter((h) => h !== SAMPLE.receiptHash),
   );
-  const planned: Array<{ file: ReceiptFileRow; path: string }> = [];
+  const planned: Array<{ file: HeldFile; path: string }> = [];
   const pathOf = new Map<string, string>();
   const usedPaths = new Set<string>();
   let budget = MAX_EXPORT_FILE_BYTES;
@@ -233,7 +264,7 @@ export async function buildExport(cfg: SupabaseConfig, wallet: string, now: Date
       continue;
     }
     budget -= file.bytes;
-    let path = receiptPath(entry.parsed.receiptTime.date, entry.merchant, entry.hash, file.content_type);
+    let path = receiptPath(entry.parsed.receiptTime.date, entry.merchant, entry.hash, file.contentType);
     for (let n = 2; usedPaths.has(path); n++) path = path.replace(/(-\d+)?(\.\w+)$/, `-${n}$2`);
     usedPaths.add(path);
     pathOf.set(entry.hash, path);
@@ -317,7 +348,7 @@ function readme(o: { wallet: string; at: Date; count: number; files: number; lef
     "- proofs.json: the same proofs as the CostSnap app shows them. Each has \"text\", the exact text the wallet signed,",
     "  which is what Solana keeps.",
     "- receipts/: the receipt files CostSnap holds for these proofs, named <receipt date>_<merchant>_<first 8 characters",
-    "  of the file's SHA-256>.<type>.",
+    "  of the file's SHA-256>.<type>. One archive takes at most 60 MiB of receipt files, newest proofs first.",
     "",
     "How to check a proof",
     "1. Open its verify_url. The page reads the proof from Solana and checks the wallet's signature and the payment live.",
@@ -327,8 +358,9 @@ function readme(o: { wallet: string; at: Date; count: number; files: number; lef
   if (o.leftOut > 0) {
     lines.push(
       "",
-      `${o.leftOut} receipt file${o.leftOut === 1 ? " is" : "s are"} not in this archive, to keep its size down or because`,
-      "storage could not be read just then; their file cell is empty. Open those proofs in the CostSnap app to get them.",
+      `${o.leftOut} receipt file${o.leftOut === 1 ? " is" : "s are"} not in this archive, to keep it within 60 MiB of files or`,
+      "because storage could not be read just then; their file cell is empty. Open those proofs in the CostSnap app to get",
+      "them.",
     );
   }
   if (o.sample) {
@@ -346,7 +378,7 @@ function readme(o: { wallet: string; at: Date; count: number; files: number; lef
 export async function storeExport(
   cfg: SupabaseConfig,
   wallet: string,
-  zip: Uint8Array,
+  zip: Uint8Array<ArrayBuffer>,
   now: Date = new Date(),
 ): Promise<{ path: string; url: string; expiresAt: string }> {
   const stamp = isoSeconds(now).replace(/[-:]/g, "");
@@ -374,14 +406,27 @@ let lastSweep = 0;
 
 /**
  * Deletes every wallet's stored exports older than an hour, at most once every 10 minutes per instance (it runs after
- * each export's answer). Throws SupabaseError.
+ * each export's answer), in the first 100 wallets' folders. Throws SupabaseError.
  */
 export async function sweepExports(cfg: SupabaseConfig, now: number = Date.now()): Promise<number> {
   if (now - lastSweep < 10 * MINUTE) return 0;
   lastSweep = now;
-  // Folders are listed without a creation time; each is a wallet.
-  const folders = (await listObjects(cfg, EXPORTS_BUCKET, "", { limit: 100 })).filter((o) => o.createdAt === null && ADDRESS.test(o.name));
+  return removeExpiredExports(cfg, now, 100);
+}
+
+/**
+ * Deletes the stored exports older than an hour in up to `maxFolders` wallets' folders (the daily clean-up passes
+ * many); the folders are listed first, a hundred at a time. Returns how many exports went. Throws SupabaseError.
+ */
+export async function removeExpiredExports(cfg: SupabaseConfig, now: number = Date.now(), maxFolders = 5_000): Promise<number> {
+  const wallets: string[] = [];
+  for (let offset = 0; offset < maxFolders; offset += 100) {
+    const page = await listObjects(cfg, EXPORTS_BUCKET, "", { limit: Math.min(100, maxFolders - offset), offset });
+    // Folders are listed without a creation time; each is a wallet.
+    for (const o of page) if (o.createdAt === null && ADDRESS.test(o.name)) wallets.push(o.name);
+    if (page.length < 100) break;
+  }
   let removed = 0;
-  for (const folder of folders) removed += await removeOldExports(cfg, folder.name, now);
+  for (const wallet of wallets) removed += await removeOldExports(cfg, wallet, now);
   return removed;
 }

@@ -13,6 +13,8 @@ const HASH = "ab".repeat(32);
 const PROOF = "5kQm3Wb1nqR8sGkC7vYjZx2hT9pLaE4dF6uN1cV8bX3rM2oPq7sYtUv9wZxA1bC2dE3fG4hJ5kL6mN7pQ8rS9tU";
 const SAMPLE_PROOF = "3kQm3Wb1nqR8sGkC7vYjZx2hT9pLaE4dF6uN1cV8bX3rM2oPq7sYtUv9wZxA1bC2dE3fG4hJ5kL6mN7pQ8rS9tU";
 const UNFILED_PROOF = "4kQm3Wb1nqR8sGkC7vYjZx2hT9pLaE4dF6uN1cV8bX3rM2oPq7sYtUv9wZxA1bC2dE3fG4hJ5kL6mN7pQ8rS9tU";
+/** OTHER's own proof naming WALLET's file by its public SHA-256, though OTHER never uploaded it. */
+const NAMING_PROOF = "6kQm3Wb1nqR8sGkC7vYjZx2hT9pLaE4dF6uN1cV8bX3rM2oPq7sYtUv9wZxA1bC2dE3fG4hJ5kL6mN7pQ8rS9tU";
 
 function post(session: string | null, payload: unknown, headers: Record<string, string> = {}) {
   return POST(
@@ -29,17 +31,25 @@ function post(session: string | null, payload: unknown, headers: Record<string, 
   );
 }
 
-/** Proofs: PROOF by WALLET with a held file; SAMPLE_PROOF by WALLET naming the sample file. */
+/**
+ * Proofs: PROOF by WALLET, whose own upload of the file was checked (WALLET holds it); SAMPLE_PROOF by WALLET naming
+ * the sample file; NAMING_PROOF by OTHER naming the same file, which OTHER does not hold.
+ */
 function project(opts: { fileHeld?: boolean } = {}) {
   return fakeSupabase((call: FakeCall) => {
     if (call.path === "/rest/v1/costsnap_proofs") {
       const sig = call.url.searchParams.get("signature")!.slice(3);
       if (sig === PROOF) return json([{ signature: PROOF, signer: WALLET, receipt_sha256: HASH }]);
       if (sig === SAMPLE_PROOF) return json([{ signature: SAMPLE_PROOF, signer: WALLET, receipt_sha256: SAMPLE.receiptHash }]);
+      if (sig === NAMING_PROOF) return json([{ signature: NAMING_PROOF, signer: OTHER, receipt_sha256: HASH }]);
       return json([]);
     }
     if (call.path === "/rest/v1/costsnap_receipt_files") {
       return json(opts.fileHeld === false ? [] : [{ sha256: HASH, bytes: 10, content_type: "application/pdf", first_wallet: WALLET, stored_at: "2026-12-13T10:00:00Z" }]);
+    }
+    if (call.path === "/rest/v1/costsnap_receipt_holders") {
+      const holder = call.url.searchParams.get("wallet") === `eq.${WALLET}` && call.url.searchParams.get("sha256") === `eq.${HASH}`;
+      return json(opts.fileHeld === false || !holder ? [] : [{ sha256: HASH, wallet: WALLET, verified_at: "2026-12-13T10:00:00Z" }]);
     }
     if (call.path === `/storage/v1/object/sign/costsnap-receipts/${HASH}`) return json({ signedURL: `/object/sign/costsnap-receipts/${HASH}?token=made-up` });
     if (call.path === "/rest/v1/costsnap_audit") return new Response(null, { status: 201 });
@@ -94,6 +104,14 @@ describe("POST /api/proof/file", () => {
     expect(calls.some((c) => c.path.startsWith("/storage/"))).toBe(false);
     await settleLater();
     expect(calls.some((c) => c.path === "/rest/v1/costsnap_audit")).toBe(false);
+  });
+
+  it("gives a wallet nothing for its own proof that names a file it never uploaded (S1)", async () => {
+    const { calls } = project();
+    const res = await post(createSession(OTHER, SECRET).session, { proof: NAMING_PROOF });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual(await (await post(createSession(WALLET, SECRET).session, { proof: UNFILED_PROOF })).json());
+    expect(calls.some((c) => c.path.startsWith("/storage/"))).toBe(false);
   });
 
   it("answers 404 when the file is not held, or without storage", async () => {

@@ -85,25 +85,41 @@ describe("audit", () => {
   });
 
   it("builds an event after the answer when it needs a lookup first", async () => {
+    const DEVICE = "d".repeat(32);
     const { calls } = fakeSupabase((call) =>
-      call.method === "GET" ? json([{ data: { ok: true, fields: { amount: 10 } } }]) : new Response(null, { status: 201 }),
+      call.method === "GET" ? json([{ id: 41, data: { ok: true, fields: { amount: 10 } } }]) : new Response(null, { status: 201 }),
     );
-    auditWith(request(), "match", async (cfg) => ({ kind: "match", receiptSha256: HASH, data: { read: await latestRead(cfg, HASH) } }));
+    auditWith(request(), "match", async (cfg) => ({
+      kind: "match",
+      receiptSha256: HASH,
+      data: { read: await latestRead(cfg, HASH, { device: DEVICE, network: "n".repeat(32) }) },
+    }));
     await settleLater();
     expect(calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+    // Only a reading from the same phone (S8).
     expect(Object.fromEntries(calls[0]!.url.searchParams)).toEqual({
-      select: "data",
+      select: "id,data",
       kind: "eq.read",
       receipt_sha256: `eq.${HASH}`,
       "data->>ok": "eq.true",
+      device_hash: `eq.${DEVICE}`,
       order: "at.desc",
       limit: "1",
     });
-    expect((calls[1]!.json as { data: unknown }).data).toEqual({ read: { ok: true, fields: { amount: 10 } } });
+    expect((calls[1]!.json as { data: unknown }).data).toEqual({ read: { id: 41, data: { ok: true, fields: { amount: 10 } } } });
   });
 
   it("finds no reading for a file never read here", async () => {
     fakeSupabase(() => json([]));
-    expect(await latestRead(supabaseConfig()!, HASH)).toBeNull();
+    expect(await latestRead(supabaseConfig()!, HASH, { device: "d".repeat(32), network: null })).toBeNull();
+  });
+
+  it("without a device id, uses only readings that had none either, from the same network; with neither, none (S8)", async () => {
+    const NETWORK = "n".repeat(32);
+    const { calls } = fakeSupabase(() => json([{ id: "7", data: null }]));
+    expect(await latestRead(supabaseConfig()!, HASH, { device: null, network: NETWORK })).toEqual({ id: 7, data: {} });
+    expect(Object.fromEntries(calls[0]!.url.searchParams)).toMatchObject({ device_hash: "is.null", network_hash: `eq.${NETWORK}` });
+    expect(await latestRead(supabaseConfig()!, HASH, { device: null, network: null })).toBeNull();
+    expect(calls).toHaveLength(1);
   });
 });

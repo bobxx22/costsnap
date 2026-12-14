@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attestationText, isoSeconds, sealText, type AttestationFields } from "@/lib/attestation";
 import { settleLater } from "@/lib/later";
 import { SAMPLE } from "@/lib/sample";
-import { fakeSupabase, json, type FakeCall } from "@/test/fake-supabase";
+import { textSha256 } from "@/lib/proof-index";
+import { fakeSupabase, type FakeCall } from "@/test/fake-supabase";
 import { FakeTables } from "@/test/fake-tables";
 import { startFakeTelegram, type FakeTelegram } from "@/test/fake-telegram";
 
@@ -35,9 +36,11 @@ const { AttestationSendError } = await import("@/lib/attestation-tx");
 
 /** Proof-like transactions of today that mention the sponsor, as sponsorProofCandidates returns them. */
 function candidates(count: number, text = "CostSnap proof v1\nsomeone else's text") {
-  // A sample proof's text has a "sample:" line; the default text is a proof of someone's own receipt.
+  // A sample proof's text has a "sample:" line; the default text is a proof of someone's own receipt. All are of
+  // today (UTC), also just after midnight.
   const nowSec = Math.floor(Date.now() / 1000);
-  return Array.from({ length: count }, (_, i) => ({ signature: `Candidate${i}`, blockTimeSec: nowSec - i, text }));
+  const dayStartSec = nowSec - (nowSec % 86_400);
+  return Array.from({ length: count }, (_, i) => ({ signature: `Candidate${i}`, blockTimeSec: Math.max(dayStartSec, nowSec - i), text }));
 }
 
 /** A throwaway sponsor key in the JSON-array form the server accepts. */
@@ -87,11 +90,15 @@ async function signedBody(opts: { sample?: boolean; token?: string; receiptHash?
   };
 }
 
+/** Each test has a phone of its own: this instance answers 30 proof requests a minute per phone. */
+let deviceNo = 0;
+const device = () => `attest-device-${deviceNo}`;
+
 function post(payload: unknown, headers: Record<string, string> = {}) {
   return POST(
     new Request("http://localhost/api/attest", {
       method: "POST",
-      headers: { "content-type": "application/json", "x-costsnap-device": "device-1", ...headers },
+      headers: { "content-type": "application/json", "x-costsnap-device": device(), ...headers },
       body: typeof payload === "string" ? payload : JSON.stringify(payload),
     }),
   );
@@ -100,6 +107,7 @@ function post(payload: unknown, headers: Record<string, string> = {}) {
 let written = 0;
 
 beforeEach(() => {
+  deviceNo++;
   vi.stubEnv("SOLANA_SPONSOR_SECRET", SECRET);
   vi.stubEnv("SOLANA_RPC_URL", "http://127.0.0.1:1");
   vi.stubEnv("PUBLIC_BASE_URL", "https://proofs.example");
@@ -130,7 +138,7 @@ describe("POST /api/attest", () => {
     const json = await res.json();
     expect(json).toMatchObject({ ok: true, network: "mainnet" });
     expect(json.verifyUrl).toBe(`https://proofs.example/p/${json.signature}`);
-    expect(takeLimit).toHaveBeenCalledWith("attest", expect.objectContaining({ device: "device-1" }));
+    expect(takeLimit).toHaveBeenCalledWith("attest", expect.objectContaining({ device: device() }));
   });
 
   it("counts and writes the same text once when two requests arrive together", async () => {
@@ -313,23 +321,21 @@ describe("POST /api/attest", () => {
 
 
 describe("POST /api/attest with receipt storage", () => {
-  /** A project whose receipt_files table holds `held`; every write succeeds. */
-  function storage(held: string[], opts: { down?: boolean; prepared?: unknown[] } = {}) {
-    return fakeSupabase((call: FakeCall) => {
-      if (call.path === "/rest/v1/costsnap_receipt_files") {
-        if (opts.down) return new Response("down", { status: 503 });
-        const hash = call.url.searchParams.get("sha256")!.slice(3);
-        return json(held.includes(hash) ? [{ sha256: hash, bytes: 1, content_type: "image/jpeg", first_wallet: "w", stored_at: "2026-12-13T10:00:00Z" }] : []);
-      }
-      if (call.path === "/rest/v1/costsnap_prepared") return json(opts.prepared ?? []);
-      if (call.method === "POST") return new Response(null, { status: 201 });
-      return undefined;
-    });
+  /** A project whose tables start empty; `hold` gives a wallet the receipt file the texts name. */
+  function project(opts: { down?: boolean } = {}) {
+    const db = new FakeTables();
+    if (opts.down) db.down.add("costsnap_receipt_holders");
+    const { calls } = fakeSupabase(db.handle);
+    return { db, calls };
+  }
+  function hold(db: FakeTables, wallet: string, hash = fields.receiptHash) {
+    db.put("costsnap_receipt_files", { sha256: hash, bytes: 1, content_type: "image/jpeg", first_wallet: wallet, stored_at: "2026-12-13T10:00:00Z" });
+    db.put("costsnap_receipt_holders", { sha256: hash, wallet, verified_at: "2026-12-13T10:00:00Z" });
   }
   const audits = (calls: FakeCall[]) => calls.filter((c) => c.path === "/rest/v1/costsnap_audit").map((c) => c.json as Record<string, unknown>);
 
   it("answers 409 receipt_missing before anything is counted when the file has not reached the server", async () => {
-    const { calls } = storage([]);
+    const { calls } = project();
     const body = await signedBody();
     const res = await post(body);
     expect(res.status).toBe(409);
@@ -346,9 +352,18 @@ describe("POST /api/attest with receipt storage", () => {
     ]);
   });
 
+  it("refuses a text naming a file another wallet holds: the signer must have uploaded it itself (S1)", async () => {
+    const { db } = project();
+    hold(db, "Bx7Wd9F4h2Kq8zLmN3pR5tV6yA1cE2gH4jK6mP8qS9u");
+    const res = await post(await signedBody());
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("receipt_missing");
+    expect(writeAttestation).not.toHaveBeenCalled();
+  });
+
   it("writes nothing when receipt storage cannot be reached (fail closed)", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    storage([], { down: true });
+    project({ down: true });
     const res = await post(await signedBody());
     expect(res.status).toBe(503);
     expect((await res.json()).error).toEqual({
@@ -361,22 +376,24 @@ describe("POST /api/attest with receipt storage", () => {
   });
 
   it("needs no upload for the bundled sample file", async () => {
-    const { calls } = storage([]);
+    const { calls } = project();
     const res = await post(await signedBody({ sample: true, receiptHash: SAMPLE.receiptHash }));
     expect(res.status).toBe(200);
-    expect(calls.some((c) => c.path === "/rest/v1/costsnap_receipt_files")).toBe(false);
+    expect(calls.some((c) => c.path === "/rest/v1/costsnap_receipt_files" || c.path === "/rest/v1/costsnap_receipt_holders")).toBe(false);
   });
 
   it("needs no upload of the person's own file for a sample-marked proof only when it names the sample file", async () => {
-    storage([]);
+    project();
     // Test mode: a sample line, but the person's own receipt file.
     expect((await post(await signedBody({ sample: true }))).status).toBe(409);
   });
 
-  it("files the proof with its prepared fields and logs it once the file is held", async () => {
-    const prepared = [{ fields: { merchant: "SAMPLE Kavarnia" }, valuation: { valueInReceiptCurrency: 1840.91 } }];
-    const { calls } = storage([fields.receiptHash], { prepared });
+  it("files the proof with its prepared fields and logs it once the signer holds the file", async () => {
+    const { db, calls } = project();
     const body = await signedBody();
+    hold(db, body.wallet);
+    const prepared = { fields: { merchant: "SAMPLE Kavarnia" }, valuation: { valueInReceiptCurrency: 1840.91 } };
+    db.put("costsnap_prepared", { text_sha256: textSha256(body.message), wallet: body.wallet, receipt_sha256: fields.receiptHash, ...prepared });
     const res = await post(body);
     expect(res.status).toBe(200);
     const { signature } = (await res.json()) as { signature: string };
@@ -391,8 +408,8 @@ describe("POST /api/attest with receipt storage", () => {
       sample: false,
       network: "mainnet",
       text: body.message,
-      fields: prepared[0]!.fields,
-      valuation: prepared[0]!.valuation,
+      fields: prepared.fields,
+      valuation: prepared.valuation,
     });
     expect(audits(calls)).toEqual([
       expect.objectContaining({
@@ -405,8 +422,9 @@ describe("POST /api/attest with receipt storage", () => {
   });
 
   it("files and logs a proof already on chain too", async () => {
-    const { calls } = storage([fields.receiptHash]);
+    const { db, calls } = project();
     const body = await signedBody();
+    hold(db, body.wallet);
     sponsorProofCandidates.mockResolvedValue([{ signature: "AlreadyWritten2222", blockTimeSec: null, text: body.message }]);
     expect((await post(body)).status).toBe(200);
     await settleLater();
@@ -415,12 +433,62 @@ describe("POST /api/attest with receipt storage", () => {
   });
 
   it("logs a proof Solana refused, with the error kind", async () => {
-    const { calls } = storage([fields.receiptHash]);
+    const { db, calls } = project();
+    const body = await signedBody();
+    hold(db, body.wallet);
     writeAttestation.mockRejectedValueOnce(new AttestationSendError("refused in simulation", "refused"));
-    expect((await post(await signedBody())).status).toBe(502);
+    expect((await post(body)).status).toBe(502);
     await settleLater();
     expect(audits(calls)).toEqual([expect.objectContaining({ kind: "attest_failed", data: expect.objectContaining({ errorKind: "unknown", reason: "refused" }) })]);
     expect(calls.some((c) => c.path === "/rest/v1/costsnap_proofs")).toBe(false);
+  });
+
+  it("logs a failure once per text and reason, however often the text is sent again (S4)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { db, calls } = project();
+    const body = await signedBody();
+    for (let i = 0; i < 5; i++) expect((await post(body)).status).toBe(409);
+    await settleLater();
+    expect(audits(calls)).toHaveLength(1);
+    // Another reason for the same text is logged once more...
+    db.down.add("costsnap_receipt_holders");
+    db.downStatus = 400;
+    for (let i = 0; i < 3; i++) expect((await post(body)).status).toBe(503);
+    // ...and another text has rows of its own.
+    db.down.clear();
+    expect((await post(await signedBody())).status).toBe(409);
+    await settleLater();
+    expect(audits(calls).map((a) => (a.data as { reason: string }).reason)).toEqual(["receipt_missing", "storage_unavailable", "receipt_missing"]);
+  });
+
+  it("answers at most 30 requests a minute per phone, before anything is looked up (S4)", async () => {
+    const { calls } = project();
+    const body = await signedBody();
+    for (let i = 0; i < 30; i++) expect((await post(body)).status).toBe(409);
+    const before = calls.length;
+    const refused = await post(body);
+    expect(refused.status).toBe(429);
+    expect((await refused.json()).error).toMatchObject({ kind: "limit", message: expect.stringMatching(/proof requests from this phone/) });
+    expect(calls.length).toBe(before);
+    // Another phone is not affected.
+    expect((await post(await signedBody(), { "x-costsnap-device": `${device()}-other` })).status).toBe(409);
+  });
+
+  it("answers at most 30 requests a minute per wallet and per network, whatever the phone (S4)", async () => {
+    project();
+    const body = await signedBody();
+    for (let i = 0; i < 30; i++) expect((await post(body, { "x-costsnap-device": `${device()}-w${i}` })).status).toBe(409);
+    const byWallet = await post(body, { "x-costsnap-device": `${device()}-w-new` });
+    expect(byWallet.status).toBe(429);
+    expect((await byWallet.json()).error.message).toMatch(/proof requests for this wallet/);
+
+    const network = { "x-forwarded-for": `198.51.100.${deviceNo % 250}` };
+    for (let i = 0; i < 30; i++) {
+      expect((await post(await signedBody(), { ...network, "x-costsnap-device": `${device()}-n${i}` })).status).toBe(409);
+    }
+    const byNetwork = await post(await signedBody(), { ...network, "x-costsnap-device": `${device()}-n-new` });
+    expect(byNetwork.status).toBe(429);
+    expect((await byNetwork.json()).error.message).toMatch(/proof requests from your network/);
   });
 });
 
@@ -441,6 +509,7 @@ describe("POST /api/attest with a Telegram chat linked", () => {
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7]);
     const db = new FakeTables()
       .put("costsnap_receipt_files", { sha256: fields.receiptHash, bytes: jpeg.length, content_type: "image/jpeg", first_wallet: wallet, stored_at: "2026-12-13T10:00:00Z" })
+      .put("costsnap_receipt_holders", { sha256: fields.receiptHash, wallet, verified_at: "2026-12-13T10:00:00Z" })
       .putObject("costsnap-receipts", fields.receiptHash, jpeg, "image/jpeg")
       .put("costsnap_telegram_links", { wallet, chat_id: 777, username: null, auto_send: autoSend, linked_at: "2026-12-13T09:00:00Z" });
     fakeSupabase(db.handle);

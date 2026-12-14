@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientKey, LimitKind } from "./limits";
+import type { ClientKey, LimitKind, LimitResult, LocalLimitKind } from "./limits";
 
 // Device ids, addresses and wallets below are made up for the tests.
 
@@ -208,26 +208,60 @@ describe("proof page views", () => {
   });
 });
 
-describe("uploads, sign-ins and account requests", () => {
+describe("upload calls, proof requests, sign-ins and account requests", () => {
+  const take = (
+    takeLocalLimit: (kind: LocalLimitKind, key: ClientKey, now?: number) => { ok: boolean },
+    kind: LocalLimitKind,
+    key: (i: number) => ClientKey,
+    count: number,
+    at: (i: number) => number = (i) => T0 + i,
+  ) => {
+    for (let i = 0; i < count; i++) expect(takeLocalLimit(kind, key(i), at(i)).ok).toBe(true);
+    return takeLocalLimit(kind, key(count), at(count)) as LimitResult;
+  };
+
   it("are counted in memory only, per phone, wallet and network", async () => {
     vi.stubEnv("SUPABASE_URL", "https://example-project.supabase.co/");
     vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sb_secret_made_up_for_tests");
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const { takeLocalLimit } = await limits();
-    const take = (kind: "upload" | "sign_in" | "account", key: { device: string | null; ip: string | null; wallet?: string }, count: number) => {
-      for (let i = 0; i < count; i++) expect(takeLocalLimit(kind, key, T0 + i).ok).toBe(true);
-      return takeLocalLimit(kind, key, T0 + count);
-    };
-    expect(take("upload", { device: "device-u", ip: null }, 60).ok).toBe(false);
-    expect(takeLocalLimit("upload", { device: "device-u", ip: null }, T0 + HOUR + 100).ok).toBe(true);
-    const signIn = take("sign_in", { device: null, ip: null, wallet: WALLET }, 30);
+    expect(take(takeLocalLimit, "upload_call", () => ({ device: "device-u", ip: null }), 60).ok).toBe(false);
+    expect(takeLocalLimit("upload_call", { device: "device-u", ip: null }, T0 + HOUR + 100).ok).toBe(true);
+    const signIn = take(takeLocalLimit, "sign_in", () => ({ device: null, ip: null, wallet: WALLET }), 30);
     expect(signIn.ok).toBe(false);
     if (!signIn.ok) expect(signIn.error.message).toMatch(/sign-ins/);
-    const account = take("account", { device: "device-z", ip: null, wallet: WALLET }, 300);
+    const account = take(takeLocalLimit, "account", () => ({ device: "device-z", ip: null, wallet: WALLET }), 300);
     expect(account.ok).toBe(false);
     if (!account.ok) expect(account.error.message).toMatch(/this wallet/);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("allow 600 account requests an hour from one network, whatever the wallets and phones (S4)", async () => {
+    const { takeLocalLimit } = await limits();
+    const key = (i: number) => ({ device: `device-${i}`, ip: "203.0.113.50", wallet: `wallet-${i}` });
+    const refused = take(takeLocalLimit, "account", key, 600);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.message).toMatch(/your network/);
+    expect(takeLocalLimit("account", { device: "device-x", ip: "203.0.113.51", wallet: "wallet-x" }, T0 + 700).ok).toBe(true);
+    expect(takeLocalLimit("account", { device: "device-x", ip: "203.0.113.50", wallet: "wallet-x" }, T0 + HOUR + 700).ok).toBe(true);
+  });
+
+  it("allow 30 proof requests a minute per phone, wallet and network (S4)", async () => {
+    const { takeLocalLimit } = await limits();
+    const byDevice = take(takeLocalLimit, "attest_try", (i) => ({ device: "device-a", ip: `198.51.100.${i}`, wallet: `wallet-${i}` }), 30);
+    expect(byDevice.ok).toBe(false);
+    if (!byDevice.ok) expect(byDevice.error).toMatchObject({ kind: "limit", message: expect.stringMatching(/from this phone in the last minute/) });
+    // A minute later the phone may ask again.
+    expect(takeLocalLimit("attest_try", { device: "device-a", ip: null }, T0 + 60_000 + 100).ok).toBe(true);
+
+    const byWallet = take(takeLocalLimit, "attest_try", (i) => ({ device: `device-w${i}`, ip: `192.0.2.${i}`, wallet: WALLET }), 30);
+    expect(byWallet.ok).toBe(false);
+    if (!byWallet.ok) expect(byWallet.error.message).toMatch(/for this wallet in the last minute/);
+
+    const byNetwork = take(takeLocalLimit, "attest_try", (i) => ({ device: `device-n${i}`, ip: "203.0.113.60", wallet: `wallet-n${i}` }), 30);
+    expect(byNetwork.ok).toBe(false);
+    if (!byNetwork.ok) expect(byNetwork.error.message).toMatch(/from your network in the last minute/);
   });
 });
 
@@ -312,6 +346,20 @@ describe("shared counters in Supabase", () => {
       { scope: "device", max: 20, window_s: 86_400 },
       { scope: "wallet", max: 20, window_s: 86_400 },
       { scope: "network", max: 40, window_s: 86_400 },
+    ]);
+  });
+
+  it("counts upload links in the database: 3000 a day in all, 60 an hour per phone and per wallet, 120 per network", async () => {
+    const fetchMock = supabase((name) => (name === "costsnap_take_limit" ? { allowed: true } : 0));
+    const { takeLimit } = await limits();
+    expect(await takeLimit("upload", { device: "device-a", ip: "203.0.113.7", wallet: WALLET }, T0)).toEqual({ ok: true });
+    const args = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as Record<string, unknown>;
+    expect(args).toMatchObject({ p_kind: "upload" });
+    expect(args.p_rules).toEqual([
+      { scope: "total", max: 3000, utc_day: true },
+      { scope: "device", max: 60, window_s: 3600 },
+      { scope: "wallet", max: 60, window_s: 3600 },
+      { scope: "network", max: 120, window_s: 3600 },
     ]);
   });
 

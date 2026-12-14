@@ -65,9 +65,9 @@ const TRANSFER_TIMEOUT_MS = 25_000;
 interface CallOptions {
   method: "GET" | "POST" | "PATCH" | "DELETE";
   headers?: Record<string, string>;
-  /** A plain value is sent as JSON; bytes as they are. */
+  /** A plain value is sent as JSON; bytes as they are, without a copy of our own. */
   json?: unknown;
-  bytes?: Uint8Array;
+  bytes?: Uint8Array<ArrayBuffer>;
   timeoutMs: number;
   /** Tries again after a network error, 429 or 5xx: only for calls that change nothing. */
   retries?: number;
@@ -88,7 +88,7 @@ async function call(cfg: SupabaseConfig, path: string, opts: CallOptions): Promi
           ...(opts.json !== undefined ? { "content-type": "application/json" } : {}),
           ...opts.headers,
         },
-        body: opts.json !== undefined ? JSON.stringify(opts.json) : opts.bytes ? new Uint8Array(opts.bytes) : undefined,
+        body: opts.json !== undefined ? JSON.stringify(opts.json) : opts.bytes,
         signal: AbortSignal.timeout(opts.timeoutMs),
       });
     } catch (err) {
@@ -256,14 +256,15 @@ export async function signUpload(
 
 /**
  * The bytes of a stored object, or null when there is none. Reading stops with ObjectTooLargeError once the object
- * passes `maxBytes`, so a huge object never fills the memory.
+ * passes `maxBytes`, so a huge object never fills the memory. The chunks are joined once and that buffer is returned
+ * as it is (a Buffer, which is a Uint8Array): files up to 25 MiB are never copied again.
  */
 export async function download(
   cfg: SupabaseConfig,
   bucket: string,
   path: string,
   opts: { maxBytes?: number } = {},
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array<ArrayBuffer> | null> {
   let res: Response;
   try {
     res = await call(cfg, `/storage/v1/object/authenticated/${objectPath(bucket, path)}`, {
@@ -295,15 +296,18 @@ export async function download(
     }
     chunks.push(value);
   }
-  return new Uint8Array(Buffer.concat(chunks));
+  return Buffer.concat(chunks, size);
 }
 
-/** Stores bytes from the server itself. */
+/**
+ * Stores bytes from the server itself; the bytes go to fetch as they are. Without `upsert` an object already at the
+ * path is never replaced: storage refuses with a conflict (isConflict).
+ */
 export async function uploadBytes(
   cfg: SupabaseConfig,
   bucket: string,
   path: string,
-  bytes: Uint8Array,
+  bytes: Uint8Array<ArrayBuffer>,
   contentType: string,
   opts: { upsert?: boolean } = {},
 ): Promise<void> {

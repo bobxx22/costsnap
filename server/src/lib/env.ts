@@ -27,7 +27,9 @@ export type EnvName =
   | "DIDIT_API_KEY"
   | "DIDIT_WORKFLOW_ID"
   | "DIDIT_WEBHOOK_SECRET"
-  | "DIDIT_TEST_MODE";
+  | "DIDIT_TEST_MODE"
+  /** The daily clean-up (GET /api/cron/purge) runs only with "Authorization: Bearer <CRON_SECRET>". */
+  | "CRON_SECRET";
 
 export function env(name: EnvName): string | undefined {
   const value = process.env[name]?.trim();

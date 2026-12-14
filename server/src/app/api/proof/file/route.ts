@@ -7,7 +7,7 @@ import { publicBaseUrl } from "@/lib/env";
 import { HttpError } from "@/lib/http";
 import { clientKey, takeLocalLimit } from "@/lib/limits";
 import { proofRow } from "@/lib/proof-index";
-import { receiptFile, receiptLink } from "@/lib/receipt-store";
+import { heldFile, receiptLink } from "@/lib/receipt-store";
 import { SAMPLE } from "@/lib/sample";
 import { requireSession } from "@/lib/session";
 import { supabaseConfig } from "@/lib/supabase";
@@ -30,7 +30,10 @@ const UNREACHABLE: UiError = {
   retryable: true,
 };
 
-/** A link, valid 5 minutes, to the receipt file of one of the signed-in wallet's proofs. */
+/**
+ * A link, valid 5 minutes, to the receipt file of one of the signed-in wallet's proofs, when that wallet holds the
+ * file (its own upload of it was checked): naming another wallet's file in a proof never opens it.
+ */
 export async function POST(req: Request) {
   const refused = refuseForeign(req, FOREIGN);
   if (refused) return refused;
@@ -54,9 +57,9 @@ export async function POST(req: Request) {
       // The bundled sample file is public on the site.
       link = { url: `${publicBaseUrl()}/sample-receipt.png`, contentType: "image/png", expiresAt };
     } else {
-      const file = await receiptFile(cfg, hash);
+      const file = await heldFile(cfg, hash, auth.wallet);
       if (!file) return failure(NOT_HELD, 404);
-      link = { url: await receiptLink(cfg, hash, LINK_TTL_SEC), contentType: file.content_type, expiresAt };
+      link = { url: await receiptLink(cfg, hash, LINK_TTL_SEC), contentType: file.contentType, expiresAt };
     }
     audit(req, { kind: "proof_file", wallet: auth.wallet, receiptSha256: hash, proofSignature: proof, data: { contentType: link.contentType } });
     return success<OkData<ProofFileResponse>>(link);

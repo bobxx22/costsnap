@@ -7,7 +7,7 @@ export default function Terms() {
   return (
     <main className={styles.page}>
       <h1>Terms of use</h1>
-      <p className={styles.muted}>CostSnap for Android and this website. Last updated 13 December 2026.</p>
+      <p className={styles.muted}>CostSnap for Android and this website. Last updated 14 December 2026.</p>
       <ul>
         <li>CostSnap helps you keep records of what a crypto payment was worth. It is not tax, legal or financial advice.</li>
         <li>
@@ -20,8 +20,9 @@ export default function Terms() {
         </li>
         <li>Proofs are public and permanent on Solana.</li>
         <li>
-          CostSnap keeps the receipt file of each proof as its evidence, for five years (see <a href="/privacy">Privacy</a>). It
-          is not deleted on request before then, because the proof depends on it.
+          CostSnap keeps the receipt file of each proof as its evidence while a proof of the last five years names it, and
+          shows it only for proofs of a wallet that uploaded it itself (see <a href="/privacy">Privacy</a>). It is not deleted
+          on request before then, because the proof depends on it. A file no proof names is deleted after 7 days.
         </li>
         <li>
           The passport or ID check is optional and is done by Didit. Check only with your own document. Checking for someone

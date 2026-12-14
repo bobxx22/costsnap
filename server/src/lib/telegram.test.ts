@@ -201,10 +201,11 @@ describe("sending a proof", () => {
     const db = new FakeTables();
     if (file) {
       db.put("costsnap_receipt_files", { sha256: HASH, bytes: file.bytes.length, content_type: file.type, first_wallet: WALLET, stored_at: "2026-12-12T10:04:00Z" });
+      db.put("costsnap_receipt_holders", { sha256: HASH, wallet: WALLET, verified_at: "2026-12-12T10:04:00Z" });
       db.putObject("costsnap-receipts", HASH, file.bytes, file.type);
     }
-    fakeSupabase(db.handle);
-    return db;
+    const { calls } = fakeSupabase(db.handle);
+    return Object.assign(db, { calls });
   }
   const cfg = () => ({ url: "https://project.supabase.example", key: "sb_secret_made_up_for_tests" });
 
@@ -235,6 +236,14 @@ describe("sending a proof", () => {
     telegram.fail("sendDocument", 400);
     expect(await sendProof(cfg(), CHAT, proofRowOf(signatureOf(8), { receiptHash: HASH }))).toBe("message");
     expect(telegram.of("sendMessage")).toHaveLength(1);
+  });
+
+  it("sends the card alone for a proof whose signer never uploaded the file it names (S1)", async () => {
+    const { calls } = project({ bytes: JPEG, type: "image/jpeg" });
+    expect(await sendProof(cfg(), CHAT, proofRowOf(signatureOf(12), { signer: OTHER_WALLET, receiptHash: HASH }))).toBe("message");
+    expect(telegram.of("sendPhoto")).toHaveLength(0);
+    expect(telegram.of("sendDocument")).toHaveLength(0);
+    expect(calls.some((c) => c.path.startsWith("/storage/"))).toBe(false);
   });
 
   it("sends the card alone when no file is held, and the public sample file for a sample", async () => {

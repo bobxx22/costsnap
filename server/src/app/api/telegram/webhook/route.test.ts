@@ -1,5 +1,6 @@
 import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startExport } from "@/lib/export";
 import { settleLater } from "@/lib/later";
 import { webhookSecret } from "@/lib/telegram";
 import { fakeSupabase, type FakeCall } from "@/test/fake-supabase";
@@ -184,6 +185,20 @@ describe("POST /api/telegram/webhook", () => {
     expect(Object.keys(files).sort()).toEqual(["README.txt", "proofs.csv", "proofs.json"]);
     expect(strFromU8(files["proofs.csv"]!)).toContain(signatureOf(4));
     expect(audits()).toEqual([expect.objectContaining({ kind: "export", wallet: WALLET, data: expect.objectContaining({ deliver: "telegram", via: "bot", count: 1, sentAs: "document" }) })]);
+  });
+
+  it("says so on /export while an export of the wallet is being made, without counting it (S6)", async () => {
+    db.put("costsnap_telegram_links", { wallet: WALLET, chat_id: CHAT, username: null, auto_send: true, linked_at: "2026-12-12T09:00:00Z" });
+    const release = startExport(WALLET)!;
+    try {
+      await deliver("/export");
+      await settleLater();
+    } finally {
+      release();
+    }
+    expect(replies()).toEqual(["Preparing the export…", "An export of wallet <code>7xKX…gAsU</code> is being made right now. Try again in a minute."]);
+    expect(telegram.of("sendDocument")).toHaveLength(0);
+    expect(audits()).toEqual([]);
   });
 
   it("answers 200 and nothing else for groups, other bots and junk", async () => {

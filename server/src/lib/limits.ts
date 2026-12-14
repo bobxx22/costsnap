@@ -11,19 +11,20 @@ import { createHmac } from "node:crypto";
 import { DEVICE_HEADER } from "./api";
 import type { UiError } from "./contract";
 import { env, numberEnv } from "./env";
-import { DAY, HOUR, HttpError, fetchJson } from "./http";
+import { DAY, HOUR, HttpError, MINUTE, fetchJson } from "./http";
 
 /**
  * Kinds counted in the database when there is one. The sample flow has kinds of its own, so that using it up
- * never blocks the searches and proofs of people's own receipts, and the other way round.
+ * never blocks the searches and proofs of people's own receipts, and the other way round. "upload" counts the
+ * upload links handed out, so nobody can fill the bucket.
  */
-export type LimitKind = "read" | "match" | "sample_match" | "attest" | "sample_attest";
+export type LimitKind = "read" | "match" | "sample_match" | "attest" | "sample_attest" | "upload";
 /**
- * Kinds counted in this instance's memory only: cheap, frequent requests such as views of the proof page, receipt
- * uploads (so nobody can fill the bucket), sign-ins, the signed-in account's own requests and the Telegram bot's
- * commands (per chat, passed as the device).
+ * Kinds counted in this instance's memory only: cheap, frequent requests such as views of the proof page, calls to
+ * the receipt upload, proof requests before anything is looked up for them, sign-ins, the signed-in account's own
+ * requests and the Telegram bot's commands (per chat, passed as the device).
  */
-export type LocalLimitKind = "proof" | "upload" | "challenge" | "sign_in" | "account" | "bot";
+export type LocalLimitKind = "proof" | "upload_call" | "attest_try" | "challenge" | "sign_in" | "account" | "bot";
 
 export interface ClientKey {
   /** Random id the app makes once per install (DEVICE_HEADER), or null. */
@@ -178,7 +179,37 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
         },
       ];
     case "upload":
-      // A receipt takes two or three calls (ask, upload, confirm); the limit only stops filling the bucket.
+      // Each upload link lets the phone store up to 25 MiB for a few hours: counted for everyone, so the bucket
+      // cannot be filled whatever devices, networks and wallets are used. A receipt needs one link, two after a bad
+      // upload.
+      return [
+        {
+          scope: "total",
+          max: 3000,
+          window: "utc_day",
+          error: limitError("Today's limit of receipt uploads is reached. Try again after 00:00 UTC."),
+        },
+        {
+          scope: "device",
+          max: 60,
+          window: HOUR,
+          error: limitError("Too many receipt uploads from this phone in the last hour. Try again later."),
+        },
+        {
+          scope: "wallet",
+          max: 60,
+          window: HOUR,
+          error: limitError("Too many receipt uploads for this wallet in the last hour. Try again later."),
+        },
+        {
+          scope: "network",
+          max: 120,
+          window: HOUR,
+          error: limitError("Too many receipt uploads from your network in the last hour. Try again later."),
+        },
+      ];
+    case "upload_call":
+      // A receipt takes two or three calls (ask, upload, confirm); this only keeps the calls themselves cheap.
       return [
         {
           scope: "device",
@@ -191,6 +222,28 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
           max: 120,
           window: HOUR,
           error: limitError("Too many receipt uploads from your network in the last hour. Try again later."),
+        },
+      ];
+    case "attest_try":
+      // In front of everything a proof request looks up or logs: a replayed text costs nothing past this.
+      return [
+        {
+          scope: "device",
+          max: 30,
+          window: MINUTE,
+          error: limitError("Too many proof requests from this phone in the last minute. Try again in a minute."),
+        },
+        {
+          scope: "wallet",
+          max: 30,
+          window: MINUTE,
+          error: limitError("Too many proof requests for this wallet in the last minute. Try again in a minute."),
+        },
+        {
+          scope: "network",
+          max: 30,
+          window: MINUTE,
+          error: limitError("Too many proof requests from your network in the last minute. Try again in a minute."),
         },
       ];
     case "challenge":
@@ -230,6 +283,8 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
         },
       ];
     case "account":
+      // A new wallet or device id is free to make: the network bounds what one place can write (Telegram link
+      // codes, log rows) whatever wallets and devices it uses.
       return [
         {
           scope: "wallet",
@@ -242,6 +297,12 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
           max: 300,
           window: HOUR,
           error: limitError("Too many requests from this phone in the last hour. Try again later."),
+        },
+        {
+          scope: "network",
+          max: 600,
+          window: HOUR,
+          error: limitError("Too many requests from your network in the last hour. Try again later."),
         },
       ];
     case "bot":

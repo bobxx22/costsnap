@@ -9,7 +9,7 @@ import type { MatchOption } from "./api";
 import { parseAttestationText, roundFiat, type ParsedAttestation } from "./attestation";
 import type { Proof, ReceiptFields, TokenRef, Valuation } from "./contract";
 import { paymentExplorerUrl, publicBaseUrl } from "./env";
-import { heldReceipts } from "./receipt-store";
+import { heldFilesOf } from "./receipt-store";
 import { SAMPLE } from "./sample";
 import { rest, type SupabaseConfig } from "./supabase";
 import { tokenRef, TOKENS } from "./tokens";
@@ -123,23 +123,29 @@ export async function proofCountOf(cfg: SupabaseConfig, wallet: string): Promise
 
 /**
  * The wallet's filed proofs in the contract's shape, newest first, at most MAX_PROOFS, with `signer` and
- * `fileStored` (whether the server holds the receipt file the proof names). Throws SupabaseError.
+ * `fileStored` (whether the wallet holds the receipt file the proof names: its own upload of it was checked).
+ * Throws SupabaseError.
  */
 export async function proofsOf(cfg: SupabaseConfig, wallet: string, limit: number = MAX_PROOFS): Promise<Proof[]> {
   const rows = await proofRowsOf(cfg, [wallet], Math.min(limit, MAX_PROOFS));
-  const held = await heldReceipts(
+  const held = await heldFilesOf(
     cfg,
+    wallet,
     rows.map((r) => r.receipt_sha256 ?? "").filter((h) => h !== SAMPLE.receiptHash),
   );
+  const heldHashes = new Set(held.keys());
   const proofs: Proof[] = [];
   for (const row of rows) {
-    const proof = proofFromRow(row, held);
+    const proof = proofFromRow(row, heldHashes);
     if (proof) proofs.push(proof);
   }
   return proofs;
 }
 
-/** A filed proof in the contract's shape; null when its text is not a CostSnap proof (it always is). */
+/**
+ * A filed proof in the contract's shape; null when its text is not a CostSnap proof (it always is). `held`: the files
+ * the proof's signer holds, by SHA-256.
+ */
 export function proofFromRow(row: ProofRow, held: Set<string>): Proof | null {
   const parsed = parseAttestationText(row.text);
   if (!parsed) return null;

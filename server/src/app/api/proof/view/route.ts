@@ -3,7 +3,7 @@ import { env, publicBaseUrl } from "@/lib/env";
 import { HttpError } from "@/lib/http";
 import { clientKey, takeLocalLimit } from "@/lib/limits";
 import { proofRow } from "@/lib/proof-index";
-import { receiptExtension, receiptFile, receiptLink } from "@/lib/receipt-store";
+import { heldFile, receiptExtension, receiptLink } from "@/lib/receipt-store";
 import { SAMPLE } from "@/lib/sample";
 import { supabaseConfig } from "@/lib/supabase";
 import { viewKeyMatches } from "@/lib/view-key";
@@ -19,9 +19,9 @@ const NO_STORE = { "cache-control": "no-store" };
 const notFound = () => new Response("Not found", { status: 404, headers: { ...NO_STORE, "content-type": "text/plain; charset=utf-8" } });
 
 /**
- * The receipt file of a proof, for whoever holds the proof's private view link: a valid key for a proof whose file
- * CostSnap holds answers 302 to a storage link valid 5 minutes (with download=1, one that saves the file). Anything
- * else is 404, the same for a wrong key as for a file that is not held.
+ * The receipt file of a proof, for whoever holds the proof's private view link: a valid key for a proof whose signer
+ * holds its file (that wallet's own upload was checked) answers 302 to a storage link valid 5 minutes (with
+ * download=1, one that saves the file). Anything else is 404, the same for a wrong key as for a file that is not held.
  */
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -44,10 +44,10 @@ export async function GET(req: Request) {
       // The bundled sample file is public on the site.
       location = `${publicBaseUrl()}/sample-receipt.png`;
     } else {
-      const file = await receiptFile(cfg, hash);
+      const file = await heldFile(cfg, hash, row.signer);
       if (!file) return notFound();
       location = await receiptLink(cfg, hash, LINK_TTL_SEC);
-      if (download) location += `${location.includes("?") ? "&" : "?"}download=${encodeURIComponent(`receipt-${hash.slice(0, 8)}.${receiptExtension(file.content_type)}`)}`;
+      if (download) location += `${location.includes("?") ? "&" : "?"}download=${encodeURIComponent(`receipt-${hash.slice(0, 8)}.${receiptExtension(file.contentType)}`)}`;
     }
     audit(req, { kind: "proof_file", wallet: row.signer, receiptSha256: hash, proofSignature: sig, data: { via: "view_link", download } });
     return new Response(null, { status: 302, headers: { ...NO_STORE, location } });

@@ -3,7 +3,7 @@ import { settleLater } from "@/lib/later";
 import { viewKey } from "@/lib/view-key";
 import { fakeSupabase, type FakeCall } from "@/test/fake-supabase";
 import { FakeTables } from "@/test/fake-tables";
-import { WALLET, proofRowOf, signatureOf } from "@/test/proofs";
+import { OTHER_WALLET, WALLET, proofRowOf, signatureOf } from "@/test/proofs";
 import { GET } from "./route";
 
 // Proofs, files and the secret are made up.
@@ -12,6 +12,8 @@ const HASH = "5e".repeat(32);
 const HELD = signatureOf(1);
 const NOT_HELD = signatureOf(2);
 const SAMPLE_PROOF = signatureOf(3);
+/** Another wallet's proof naming the held file by its public SHA-256: that wallet never uploaded it. */
+const NAMING_PROOF = signatureOf(4);
 
 function view(sig: string, key: string | null, extra = "") {
   const query = `sig=${encodeURIComponent(sig)}${key === null ? "" : `&k=${encodeURIComponent(key)}`}${extra}`;
@@ -30,8 +32,10 @@ beforeEach(() => {
       proofRowOf(HELD, { receiptHash: HASH }),
       proofRowOf(NOT_HELD, { receiptHash: "6f".repeat(32) }),
       proofRowOf(SAMPLE_PROOF, { sample: true }),
+      proofRowOf(NAMING_PROOF, { signer: OTHER_WALLET, receiptHash: HASH }),
     )
     .put("costsnap_receipt_files", { sha256: HASH, bytes: 4, content_type: "image/png", first_wallet: WALLET, stored_at: "2026-12-12T10:04:00Z" })
+    .put("costsnap_receipt_holders", { sha256: HASH, wallet: WALLET, verified_at: "2026-12-12T10:04:00Z" })
     .putObject("costsnap-receipts", HASH, new Uint8Array([0x89, 0x50, 0x4e, 0x47]), "image/png");
   calls = fakeSupabase(db.handle).calls;
 });
@@ -77,6 +81,12 @@ describe("GET /api/proof/view", () => {
     expect(notHeld.status).toBe(404);
     expect(await notHeld.text()).toBe(await wrong[0]!.text());
     expect((await view(signatureOf(9), viewKey(signatureOf(9), SECRET))).status).toBe(404);
+  });
+
+  it("answers 404 for a valid key of a proof whose signer never uploaded the file it names (S1)", async () => {
+    const res = await view(NAMING_PROOF, viewKey(NAMING_PROOF, SECRET));
+    expect(res.status).toBe(404);
+    expect(calls.some((c) => c.path.startsWith("/storage/"))).toBe(false);
   });
 
   it("sends a sample proof's key holder to the public sample file", async () => {

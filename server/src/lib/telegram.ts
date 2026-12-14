@@ -15,7 +15,7 @@ import { buildExport, exportFileName, removeOldExports, storeExport, type BuiltE
 import { HttpError, MINUTE } from "./http";
 import { later } from "./later";
 import { proofRow, type ProofRow } from "./proof-index";
-import { RECEIPTS_BUCKET, receiptExtension, receiptFile } from "./receipt-store";
+import { heldFile, RECEIPTS_BUCKET, receiptExtension } from "./receipt-store";
 import { SAMPLE } from "./sample";
 import { download, rest, rpc, type SupabaseConfig } from "./supabase";
 import { viewLink } from "./view-key";
@@ -296,7 +296,7 @@ export async function sendText(chatId: number, html: string): Promise<void> {
 async function sendFile(
   method: "sendPhoto" | "sendDocument",
   chatId: number,
-  file: { bytes: Uint8Array; contentType: string; name: string } | { url: string },
+  file: { bytes: Uint8Array<ArrayBuffer>; contentType: string; name: string } | { url: string },
   caption: string,
 ): Promise<void> {
   const field = method === "sendPhoto" ? "photo" : "document";
@@ -309,7 +309,7 @@ async function sendFile(
   form.set("chat_id", String(chatId));
   form.set("caption", caption);
   form.set("parse_mode", "HTML");
-  form.set(field, new Blob([new Uint8Array(file.bytes)], { type: file.contentType }), file.name);
+  form.set(field, new Blob([file.bytes], { type: file.contentType }), file.name);
   await telegramCall(method, form);
 }
 
@@ -317,9 +317,10 @@ async function sendFile(
 const refusedFile = (err: unknown) => err instanceof TelegramError && (err.status === 400 || err.status === 413);
 
 /**
- * Sends a proof card to a chat with its receipt file when CostSnap holds one: a JPEG, PNG or WebP up to 10 MB as a
- * photo, a PDF, HEIC or larger photo as a document, and a receipt typed by hand as the card alone. When Telegram
- * refuses the file, the card goes as a message. Throws TelegramError (a 403: the bot is blocked) or SupabaseError.
+ * Sends a proof card to a chat with its receipt file when the proof's signer holds one (that wallet's own upload was
+ * checked): a JPEG, PNG or WebP up to 10 MB as a photo, a PDF, HEIC or larger photo as a document, and a receipt typed
+ * by hand as the card alone. When Telegram refuses the file, the card goes as a message. Throws TelegramError (a 403:
+ * the bot is blocked) or SupabaseError.
  */
 export async function sendProof(cfg: SupabaseConfig, chatId: number, row: ProofRow): Promise<"photo" | "document" | "message"> {
   const caption = proofCard(row);
@@ -329,12 +330,12 @@ export async function sendProof(cfg: SupabaseConfig, chatId: number, row: ProofR
       await sendFile("sendPhoto", chatId, { url: `${publicBaseUrl()}/sample-receipt.png` }, caption);
       return "photo";
     }
-    const file = hash ? await receiptFile(cfg, hash) : null;
-    if (file && hash && DOCUMENT_TYPES.has(file.content_type) && file.bytes <= DOCUMENT_MAX_BYTES) {
+    const file = hash ? await heldFile(cfg, hash, row.signer) : null;
+    if (file && hash && DOCUMENT_TYPES.has(file.contentType) && file.bytes <= DOCUMENT_MAX_BYTES) {
       const bytes = await download(cfg, RECEIPTS_BUCKET, hash, { maxBytes: DOCUMENT_MAX_BYTES });
       if (bytes && bytes.length > 0) {
-        const named = { bytes, contentType: file.content_type, name: `receipt-${hash.slice(0, 8)}.${receiptExtension(file.content_type)}` };
-        if (PHOTO_TYPES.has(file.content_type) && bytes.length <= PHOTO_MAX_BYTES) {
+        const named = { bytes, contentType: file.contentType, name: `receipt-${hash.slice(0, 8)}.${receiptExtension(file.contentType)}` };
+        if (PHOTO_TYPES.has(file.contentType) && bytes.length <= PHOTO_MAX_BYTES) {
           try {
             await sendFile("sendPhoto", chatId, named, caption);
             return "photo";

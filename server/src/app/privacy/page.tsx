@@ -7,7 +7,7 @@ export default function Privacy() {
   return (
     <main className={styles.page}>
       <h1>Privacy</h1>
-      <p className={styles.muted}>CostSnap for Android and this website. Last updated 13 December 2026.</p>
+      <p className={styles.muted}>CostSnap for Android and this website. Last updated 14 December 2026.</p>
 
       <h2>On your phone</h2>
       <p>
@@ -24,7 +24,8 @@ export default function Privacy() {
       <ul>
         <li>
           <b>The receipt file</b>, exactly as the phone sent it before you signed, including anything inside it, such as the
-          time a photo was taken. It is the evidence the proof names by its SHA-256, so it cannot be swapped later.
+          time a photo was taken. It is the evidence the proof names by its SHA-256, so it cannot be swapped later. CostSnap
+          also keeps which wallets uploaded it themselves: only their proofs show it.
         </li>
         <li>
           <b>What was read</b> from the receipt, <b>what you changed</b>, <b>the payments offered</b> and <b>the proof you
@@ -43,8 +44,9 @@ export default function Privacy() {
         </li>
       </ul>
       <p>
-        To read a receipt, a downscaled copy of the photo (or the PDF) is passed once to the Anthropic API; that copy is not
-        kept. Buyer names and card numbers are not extracted. There are no analytics and no advertising.
+        To read a receipt, a downscaled copy of a photo, or the PDF as it is, is passed to the Anthropic API: a photo once, a
+        PDF twice (its length is counted first). That copy is not kept. Buyer names and card numbers are not extracted.
+        There are no analytics and no advertising.
       </p>
 
       <h2>Where</h2>
@@ -62,20 +64,32 @@ export default function Privacy() {
 
       <h2>Who can see it</h2>
       <ul>
-        <li>You, signed in to the app with your wallet.</li>
+        <li>You, signed in to the app with your wallet: your proofs, and the receipt files your wallet uploaded itself.</li>
         <li>
           Whoever you give a private link: a proof link with a key, like the ones the Telegram bot sends, also shows the
           receipt file.
+        </li>
+        <li>
+          Anyone with a proof&apos;s public link, without a key: what the proof holds on Solana, whether CostSnap holds its
+          receipt file and since when (never the file itself), and, when the signing wallet passed a passport or ID check,
+          that it did, on which date and whether in test mode. That check is shown on every public proof page of that
+          wallet.
         </li>
         <li>CostSnap, when a proof is disputed or the law requires it.</li>
       </ul>
 
       <h2>For how long</h2>
+      <p>A clean-up runs every day and deletes what is due, so each of these may last up to a day longer.</p>
       <ul>
-        <li>Receipt files, proofs and the activity log: five years, then deleted.</li>
+        <li>Proofs and the activity log: five years, then deleted.</li>
         <li>
-          Limit counters: 30 days. Telegram link codes and sign-in codes: a day. Exports: the hour their link works, then
-          deleted at the next clean-up.
+          A receipt file: while a proof of the last five years names it, then deleted. A file no proof names, for example
+          when you left before signing, is deleted 7 days after it was uploaded; an upload that was never checked, after 3
+          hours.
+        </li>
+        <li>
+          Limit counters: 30 days. Payment options prepared for signing: 30 days (the one you sign stays with its proof).
+          Telegram link codes and sign-in codes: a day. Exports: the hour their link works.
         </li>
         <li>
           A proof on Solana stays there for good: it holds your wallet address, the receipt&apos;s SHA-256, the payment, the

@@ -163,7 +163,7 @@ describe("storage", () => {
 
   it("downloads an object, or null when there is none (storage answers 400 with statusCode 404)", async () => {
     const { calls } = fakeSupabase((call) => (call.path.endsWith("/present") ? new Response(new Uint8Array([1, 2, 3])) : storageMissing()));
-    expect(await download(project(), "costsnap-receipts", "present")).toEqual(new Uint8Array([1, 2, 3]));
+    expect([...(await download(project(), "costsnap-receipts", "present"))!]).toEqual([1, 2, 3]);
     expect(await download(project(), "costsnap-receipts", "absent")).toBeNull();
     expect(calls[0]).toMatchObject({ method: "GET", path: "/storage/v1/object/authenticated/costsnap-receipts/present" });
     // A plain 404 counts as missing too.
@@ -186,6 +186,42 @@ describe("storage", () => {
         ),
     );
     await expect(download(project(), "b", "p", { maxBytes: 9 })).rejects.toBeInstanceOf(ObjectTooLargeError);
+  });
+
+  it("joins a download's chunks once and returns that buffer, without another copy (S6)", async () => {
+    fakeSupabase(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              for (let i = 0; i < 3; i++) controller.enqueue(new Uint8Array([i, i, i]));
+              controller.close();
+            },
+          }),
+        ),
+    );
+    const bytes = await download(project(), "b", "p");
+    // Buffer.concat's own buffer: a copy into a plain Uint8Array would not be a Buffer.
+    expect(Buffer.isBuffer(bytes)).toBe(true);
+    expect([...bytes!]).toEqual([0, 0, 0, 1, 1, 1, 2, 2, 2]);
+  });
+
+  it("hands upload bytes to fetch as they are, and reports a taken path as a conflict (S6)", async () => {
+    let body: unknown;
+    // The fake project's settings, with a fetch of its own that keeps the body as fetch got it.
+    fakeSupabase(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        body = init?.body;
+        return json({ statusCode: "409", error: "Duplicate", message: "The resource already exists", code: "KeyAlreadyExists" }, 400);
+      }),
+    );
+    const bytes = new Uint8Array([7, 7, 7]);
+    const err = await uploadBytes(project(), "costsnap-receipts", HASH, bytes, "image/jpeg").catch((e: unknown) => e);
+    expect(body).toBe(bytes);
+    expect(err).toMatchObject({ status: 409, code: "KeyAlreadyExists" });
+    expect(isConflict(err)).toBe(true);
   });
 
   it("uploads bytes from the server with their type", async () => {

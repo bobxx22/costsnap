@@ -5,7 +5,7 @@
  */
 
 import { audit, auditNow } from "./audit";
-import { exportLogged, refundExport, takeExport } from "./export";
+import { exportLogged, refundExport, startExport, takeExport } from "./export";
 import { clientKey, takeLocalLimit } from "./limits";
 import { proofRowsOf } from "./proof-index";
 import type { SupabaseConfig } from "./supabase";
@@ -73,6 +73,8 @@ export const TEXTS = {
   exporting: "Preparing the export…",
   exportLimit: (wallet: string) =>
     `Wallet <code>${escapeHtml(shortWallet(wallet))}</code> has made 10 exports in the last 24 hours. Try again later.`,
+  exportBusy: (wallet: string) =>
+    `An export of wallet <code>${escapeHtml(shortWallet(wallet))}</code> is being made right now. Try again in a minute.`,
   help:
     "/last: your latest proof\n/export: all your proofs and their receipt files as a ZIP\n/unlink: stop sending proofs " +
     "to this chat\n\nEach new proof arrives here while <b>Send each new proof</b> is on in the app's Settings. A proof's " +
@@ -149,20 +151,30 @@ async function exportAll(cfg: SupabaseConfig, cmd: BotCommand): Promise<void> {
   if (links.length === 0) return sendText(cmd.chatId, TEXTS.notLinked);
   await sendText(cmd.chatId, TEXTS.exporting);
   for (const { wallet } of links) {
-    if (!(await takeExport(cfg, wallet))) {
-      await sendText(cmd.chatId, TEXTS.exportLimit(wallet));
+    // One export of a wallet at a time, and two at most on this instance: the archive is built in memory.
+    const release = startExport(wallet);
+    if (!release) {
+      await sendText(cmd.chatId, TEXTS.exportBusy(wallet));
       continue;
     }
-    let sent: ExportSent;
     try {
-      sent = await sendExport(cfg, cmd.chatId, wallet);
-    } catch (err) {
-      refundExport(wallet);
-      throw err;
+      if (!(await takeExport(cfg, wallet))) {
+        await sendText(cmd.chatId, TEXTS.exportLimit(wallet));
+        continue;
+      }
+      let sent: ExportSent;
+      try {
+        sent = await sendExport(cfg, cmd.chatId, wallet);
+      } catch (err) {
+        refundExport(wallet);
+        throw err;
+      }
+      // Written before the next wallet's export starts: the next count includes it.
+      await auditNow(FROM_TELEGRAM, exportEvent(wallet, sent, "bot"));
+      exportLogged(wallet);
+    } finally {
+      release();
     }
-    // Written before the next wallet's export starts: the next count includes it.
-    await auditNow(FROM_TELEGRAM, exportEvent(wallet, sent, "bot"));
-    exportLogged(wallet);
   }
 }
 

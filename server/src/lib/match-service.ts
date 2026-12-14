@@ -146,6 +146,11 @@ const ERRORS = {
     message: "Solana payments can be looked up from October 2020 on, and this transaction is older.",
     retryable: false,
   },
+  sampleSignature: {
+    kind: "unknown",
+    message: "The sample receipt has its own payment. Paste a transaction signature for your own receipts only.",
+    retryable: false,
+  },
   unavailable: { kind: "unknown", message: "Matching is not available right now. Try again later.", retryable: true },
   unknown: { kind: "unknown", message: "Something went wrong. Try again.", retryable: true },
 } satisfies Record<string, UiError>;
@@ -184,7 +189,12 @@ async function match(input: MatchInput, deps: MatchDeps, now: number): Promise<M
   const payer = publicPayer ? SAMPLE.payer : input.wallet;
   const { at: receiptAt, day } = receiptTimes(receipt);
   const ctx: MatchContext = { input, deps, now, sample, publicPayer, receipt, payer, receiptAt, day };
-  if (input.paymentSignature !== undefined) return matchBySignature(ctx, input.paymentSignature);
+  if (input.paymentSignature !== undefined) {
+    // The sample is one fixed payment its own cache answers: a pasted transaction is only looked up for a person's own
+    // receipt (test mode included), as a search that counts.
+    if (sample) return { ok: false, error: { ...ERRORS.sampleSignature } };
+    return matchBySignature(ctx, input.paymentSignature);
+  }
   // A whole day of that payer is thousands of payments: test mode reads only the short window around a time.
   if (demo && receiptAt === null) return { ok: false, error: { ...ERRORS.demoTime } };
 

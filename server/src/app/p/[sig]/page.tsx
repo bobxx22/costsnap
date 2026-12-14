@@ -10,7 +10,7 @@ import { cached, MINUTE, sharedCache } from "@/lib/http";
 import { approvedIdentity } from "@/lib/identity";
 import { clientKey, takeLocalLimit } from "@/lib/limits";
 import { checkPayment, type PaymentCheck } from "@/lib/payment-check";
-import { receiptFile } from "@/lib/receipt-store";
+import { heldFile } from "@/lib/receipt-store";
 import { SAMPLE } from "@/lib/sample";
 import { supabaseConfig } from "@/lib/supabase";
 import { viewKeyMatches } from "@/lib/view-key";
@@ -111,7 +111,10 @@ async function runChecks(sig: string): Promise<Checks> {
 
 /** What CostSnap itself keeps about a proof: the receipt file it holds, and the signer's identity check. */
 interface Kept {
-  /** The receipt file CostSnap holds, "sample" for the bundled sample file, or null when it holds none. */
+  /**
+   * The receipt file CostSnap holds for the proof's signer (since that wallet's own upload of it was checked),
+   * "sample" for the bundled sample file, or null when it holds none for that wallet.
+   */
   file: { storedAt: string; contentType: string } | "sample" | null;
   /** The signing wallet's approved passport or ID check, if any. */
   identity: { at: string; testMode: boolean } | null;
@@ -129,7 +132,7 @@ async function keptFor(sig: string, receiptHash: string, signer: string, checkSi
       const [file, identity] = await Promise.all([
         receiptHash === SAMPLE.receiptHash
           ? ("sample" as const)
-          : receiptFile(cfg, receiptHash).then((row) => (row ? { storedAt: row.stored_at, contentType: row.content_type } : null)),
+          : heldFile(cfg, receiptHash, signer).then((held) => (held ? { storedAt: held.verifiedAt, contentType: held.contentType } : null)),
         checkSigner ? approvedIdentity(cfg, signer) : null,
       ]);
       return { file, identity };

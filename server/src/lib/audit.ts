@@ -127,17 +127,40 @@ export function auditWith(
   }, `audit ${kind}`);
 }
 
-/** The data of the latest successful "read" event for a receipt file, or null when it was never read here. */
-export async function latestRead(cfg: SupabaseConfig, receiptSha256: string): Promise<Record<string, unknown> | null> {
-  const { rows } = await rest<{ data: Record<string, unknown> | null }>(cfg, "select", "costsnap_audit", {
+/** A reading in the log: its row id and its data. */
+export interface LoggedRead {
+  id: number;
+  data: Record<string, unknown>;
+}
+
+/**
+ * The latest successful "read" event for a receipt file made from the same phone as `from` (its salted device hash),
+ * or null. Another phone's reading of the same file is never used: what one person changed is compared with what was
+ * read for that person. Without a device id the network stands in, but only for readings that had no device id
+ * either; with neither, there is nothing to compare with.
+ */
+export async function latestRead(
+  cfg: SupabaseConfig,
+  receiptSha256: string,
+  from: { device: string | null; network: string | null },
+): Promise<LoggedRead | null> {
+  const who: Record<string, string> | null = from.device
+    ? { device_hash: `eq.${from.device}` }
+    : from.network
+      ? { device_hash: "is.null", network_hash: `eq.${from.network}` }
+      : null;
+  if (!who) return null;
+  const { rows } = await rest<{ id: number | string; data: Record<string, unknown> | null }>(cfg, "select", "costsnap_audit", {
     query: {
-      select: "data",
+      select: "id,data",
       kind: "eq.read",
       receipt_sha256: `eq.${receiptSha256}`,
       "data->>ok": "eq.true",
+      ...who,
       order: "at.desc",
       limit: 1,
     },
   });
-  return rows[0]?.data ?? null;
+  const row = rows[0];
+  return row ? { id: Number(row.id), data: row.data ?? {} } : null;
 }

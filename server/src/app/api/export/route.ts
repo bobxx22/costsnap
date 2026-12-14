@@ -5,10 +5,12 @@ import { auditNow } from "@/lib/audit";
 import type { UiError } from "@/lib/contract";
 import {
   buildExport,
+  EXPORT_BUSY,
   EXPORT_LIMIT,
   exportLogged,
   refundExport,
   removeOldExports,
+  startExport,
   storeExport,
   sweepExports,
   takeExport,
@@ -22,7 +24,7 @@ import { supabaseConfig } from "@/lib/supabase";
 import { exportEvent, forgetBlockedChat, isBlocked, linkOf, sendExport, telegramOn, type ExportSent, type LinkRow } from "@/lib/telegram";
 
 export const runtime = "nodejs";
-// Up to 500 proofs and 150 MiB of receipt files are read, zipped and stored (or sent to Telegram after the answer).
+// Up to 500 proofs and 60 MiB of receipt files are read, zipped and stored (or sent to Telegram after the answer).
 export const maxDuration = 120;
 
 const MAX_BODY_BYTES = 1_024;
@@ -38,7 +40,7 @@ const UNREACHABLE: UiError = { kind: "network", message: "The export cannot be m
 /**
  * Every proof of the signed-in wallet with its receipt file, in one ZIP: "download" answers with a link valid an hour;
  * "telegram" answers at once with the number of proofs and sends the ZIP to the linked chat after the answer.
- * A wallet may export 10 times in 24 hours.
+ * A wallet may export 10 times in 24 hours, one at a time; an instance builds two at most at once.
  */
 export async function POST(req: Request) {
   const refused = refuseForeign(req, FOREIGN);
@@ -65,51 +67,65 @@ export async function POST(req: Request) {
     }
     if (!link) return failure(NOT_LINKED, 409);
   }
-  if (!(await takeExport(cfg, wallet))) return failure(EXPORT_LIMIT, 429);
 
-  if (deliver === "telegram" && link) {
-    let count: number;
+  // Held until the archive is stored or sent (after the answer, for Telegram): refused here, an export is not counted.
+  const release = startExport(wallet);
+  if (!release) return failure(EXPORT_BUSY, 429);
+  let handedOn = false;
+  try {
+    if (!(await takeExport(cfg, wallet))) return failure(EXPORT_LIMIT, 429);
+
+    if (deliver === "telegram" && link) {
+      let count: number;
+      try {
+        count = Math.min(await proofCountOf(cfg, wallet), MAX_EXPORT_PROOFS);
+      } catch (err) {
+        refundExport(wallet);
+        return unreachable(err);
+      }
+      const chatId = link.chat_id;
+      handedOn = true;
+      later(async () => {
+        try {
+          let sent: ExportSent;
+          try {
+            sent = await sendExport(cfg, chatId, wallet);
+          } catch (err) {
+            refundExport(wallet);
+            if (isBlocked(err)) return await forgetBlockedChat(cfg, chatId, req);
+            throw err;
+          }
+          await auditNow(req, exportEvent(wallet, sent, "app"));
+          exportLogged(wallet);
+        } finally {
+          release();
+        }
+      }, "export to Telegram");
+      return success<OkData<ExportResponse>>({ count, url: null, expiresAt: null });
+    }
+
     try {
-      count = Math.min(await proofCountOf(cfg, wallet), MAX_EXPORT_PROOFS);
+      const now = new Date();
+      const built = await buildExport(cfg, wallet, now);
+      const stored = await storeExport(cfg, wallet, built.zip, now);
+      // Written before the answer: the next export's count includes it.
+      await auditNow(req, {
+        kind: "export",
+        wallet,
+        data: { deliver, count: built.count, files: built.files, leftOut: built.leftOut, bytes: built.zip.length },
+      });
+      exportLogged(wallet);
+      later(async () => {
+        await removeOldExports(cfg, wallet);
+        await sweepExports(cfg);
+      }, "remove old exports");
+      return success<OkData<ExportResponse>>({ count: built.count, url: stored.url, expiresAt: stored.expiresAt });
     } catch (err) {
       refundExport(wallet);
       return unreachable(err);
     }
-    const chatId = link.chat_id;
-    later(async () => {
-      let sent: ExportSent;
-      try {
-        sent = await sendExport(cfg, chatId, wallet);
-      } catch (err) {
-        refundExport(wallet);
-        if (isBlocked(err)) return forgetBlockedChat(cfg, chatId, req);
-        throw err;
-      }
-      await auditNow(req, exportEvent(wallet, sent, "app"));
-      exportLogged(wallet);
-    }, "export to Telegram");
-    return success<OkData<ExportResponse>>({ count, url: null, expiresAt: null });
-  }
-
-  try {
-    const now = new Date();
-    const built = await buildExport(cfg, wallet, now);
-    const stored = await storeExport(cfg, wallet, built.zip, now);
-    // Written before the answer: the next export's count includes it.
-    await auditNow(req, {
-      kind: "export",
-      wallet,
-      data: { deliver, count: built.count, files: built.files, leftOut: built.leftOut, bytes: built.zip.length },
-    });
-    exportLogged(wallet);
-    later(async () => {
-      await removeOldExports(cfg, wallet);
-      await sweepExports(cfg);
-    }, "remove old exports");
-    return success<OkData<ExportResponse>>({ count: built.count, url: stored.url, expiresAt: stored.expiresAt });
-  } catch (err) {
-    refundExport(wallet);
-    return unreachable(err);
+  } finally {
+    if (!handedOn) release();
   }
 }
 

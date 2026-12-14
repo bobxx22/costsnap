@@ -5,11 +5,14 @@ import type { MatchOption } from "./api";
 import { attestationText, parseAttestationText } from "./attestation";
 import { audit, latestRead } from "./audit";
 import { settleLater } from "./later";
+import { clientHashes, clientKey, hashSubject, takeLimit } from "./limits";
 import { proofRow, proofsOf, recordProof, savePrepared, textSha256 } from "./proof-index";
-import { MANUAL_RECEIPT_PREFIX, RECEIPTS_BUCKET, ensureReceipt, receiptFile } from "./receipt-store";
+import { runPurge } from "./purge";
+import { MANUAL_RECEIPT_PREFIX, RECEIPTS_BUCKET, ensureReceipt, heldFile, receiptFile, stagingLink, stagingPath } from "./receipt-store";
 import { consumeNonce } from "./session";
 import {
   download,
+  isConflict,
   listObjects,
   removeObjects,
   rest,
@@ -62,16 +65,21 @@ describe.skipIf(!TEST_URL || !TEST_KEY)("Supabase on a local stack", () => {
     try {
       const link = await signUpload(cfg, RECEIPTS_BUCKET, hash);
       expect((await putFile(link.url, bytes, "text/plain")).ok).toBe(true);
-      expect(await download(cfg, RECEIPTS_BUCKET, hash)).toEqual(bytes);
+      expect(await download(cfg, RECEIPTS_BUCKET, hash)).toEqual(Buffer.from(bytes));
       // Asked to replace it, the same link is refused: the stored file stays as it was.
       expect((await putFile(link.url, new Uint8Array(Buffer.from(`${MANUAL_RECEIPT_PREFIX}swapped`)), "text/plain")).ok).toBe(false);
-      expect(await download(cfg, RECEIPTS_BUCKET, hash)).toEqual(bytes);
+      expect(await download(cfg, RECEIPTS_BUCKET, hash)).toEqual(Buffer.from(bytes));
       // A type outside the bucket's list is refused by storage itself.
       const other = await signUpload(cfg, RECEIPTS_BUCKET, sha256(randomUUID()));
       expect((await putFile(other.url, new Uint8Array(Buffer.from("GIF89a")), "image/gif")).ok).toBe(false);
 
       const signed = await signedUrl(cfg, RECEIPTS_BUCKET, hash, 60);
       expect(new Uint8Array(await (await fetch(signed)).arrayBuffer())).toEqual(bytes);
+
+      // The server's own write without upsert never replaces it either: storage answers a conflict.
+      const again = await uploadBytes(cfg, RECEIPTS_BUCKET, hash, new Uint8Array(Buffer.from(`${MANUAL_RECEIPT_PREFIX}other`)), "text/plain").catch((e: unknown) => e);
+      expect(isConflict(again)).toBe(true);
+      expect(await download(cfg, RECEIPTS_BUCKET, hash)).toEqual(Buffer.from(bytes));
     } finally {
       expect(await removeObjects(cfg, RECEIPTS_BUCKET, [hash])).toEqual([hash]);
     }
@@ -84,32 +92,120 @@ describe.skipIf(!TEST_URL || !TEST_KEY)("Supabase on a local stack", () => {
     expect(await removeObjects(cfg, "costsnap-exports", [`${folder}/a.zip`])).toEqual([`${folder}/a.zip`]);
   }, 30_000);
 
-  it("holds a receipt only after reading it back, and deletes an upload that is not the named file", async () => {
+  it("holds a receipt for a wallet only after reading its own staging upload back, and stores it under the final path itself", async () => {
     const bytes = new Uint8Array(Buffer.from(`${MANUAL_RECEIPT_PREFIX}merchant: Live Test Cafe\ntotal: 12.00 EUR\n${randomUUID()}\n`));
     const hash = sha256(bytes);
     const badHash = sha256(`another file ${randomUUID()}`);
+    const other = (await generateKeyPairSigner()).address;
+    const staged = [stagingPath(wallet, hash), stagingPath(other, hash), stagingPath(wallet, badHash)];
     try {
-      const first = await ensureReceipt(cfg, hash, wallet);
-      expect(first).toMatchObject({ stored: false, rejected: null });
-      if (first.stored) throw new Error("expected an upload link");
-      expect((await putFile(first.uploadUrl, bytes, "text/plain")).ok).toBe(true);
+      expect(await ensureReceipt(cfg, hash, wallet)).toEqual({ stored: false, rejected: null, removed: false });
+      const link = await stagingLink(cfg, hash, wallet);
+      expect(link).toContain(`/upload/sign/${RECEIPTS_BUCKET}/${stagingPath(wallet, hash)}?`);
+      expect((await rest(cfg, "select", "costsnap_staging", { query: { select: "wallet,sha256", path: `eq.${stagingPath(wallet, hash)}` } })).rows).toEqual([{ wallet, sha256: hash }]);
+      expect((await putFile(link, bytes, "text/plain")).ok).toBe(true);
+      // A repeated PUT (its answer lost) still works on a staging link.
+      expect((await putFile(link, bytes, "text/plain")).ok).toBe(true);
       expect(await receiptFile(cfg, hash)).toBeNull();
 
       expect(await ensureReceipt(cfg, hash, wallet)).toEqual({ stored: true, via: "verified", bytes: bytes.length, contentType: "text/plain" });
       expect(await receiptFile(cfg, hash)).toMatchObject({ sha256: hash, bytes: bytes.length, content_type: "text/plain", first_wallet: wallet });
+      expect(await heldFile(cfg, hash, wallet)).toMatchObject({ sha256: hash, contentType: "text/plain", verifiedAt: expect.any(String) });
+      expect(await download(cfg, RECEIPTS_BUCKET, hash)).toEqual(Buffer.from(bytes));
+      // The staging object and its row are gone.
+      expect(await download(cfg, RECEIPTS_BUCKET, stagingPath(wallet, hash))).toBeNull();
+      expect((await rest(cfg, "select", "costsnap_staging", { query: { select: "path", path: `eq.${stagingPath(wallet, hash)}` } })).rows).toEqual([]);
       expect(await ensureReceipt(cfg, hash, wallet)).toEqual({ stored: true, via: "held" });
 
-      const bad = await ensureReceipt(cfg, badHash, wallet);
-      if (bad.stored) throw new Error("expected an upload link");
-      expect((await putFile(bad.uploadUrl, bytes, "text/plain")).ok).toBe(true);
-      expect(await ensureReceipt(cfg, badHash, wallet)).toMatchObject({ stored: false, rejected: "wrong_hash", removed: true });
+      // Another wallet that only knows the hash holds nothing until it uploads the bytes itself (S1).
+      expect(await ensureReceipt(cfg, hash, other)).toEqual({ stored: false, rejected: null, removed: false });
+      expect(await heldFile(cfg, hash, other)).toBeNull();
+      expect((await putFile(await stagingLink(cfg, hash, other), bytes, "text/plain")).ok).toBe(true);
+      expect(await ensureReceipt(cfg, hash, other)).toMatchObject({ stored: true, via: "verified" });
+      expect(await heldFile(cfg, hash, other)).not.toBeNull();
+
+      // A bad upload costs only its staging object (S2).
+      expect((await putFile(await stagingLink(cfg, badHash, wallet), bytes, "text/plain")).ok).toBe(true);
+      expect(await ensureReceipt(cfg, badHash, wallet)).toEqual({ stored: false, rejected: "wrong_hash", removed: true });
+      expect(await download(cfg, RECEIPTS_BUCKET, stagingPath(wallet, badHash))).toBeNull();
       expect(await download(cfg, RECEIPTS_BUCKET, badHash)).toBeNull();
       expect(await receiptFile(cfg, badHash)).toBeNull();
+      expect(await download(cfg, RECEIPTS_BUCKET, hash)).toEqual(Buffer.from(bytes));
     } finally {
+      await rest(cfg, "delete", "costsnap_receipt_holders", { query: { sha256: `in.(${hash},${badHash})` } });
       await rest(cfg, "delete", "costsnap_receipt_files", { query: { sha256: `in.(${hash},${badHash})` } });
-      await removeObjects(cfg, RECEIPTS_BUCKET, [hash, badHash]);
+      await rest(cfg, "delete", "costsnap_staging", { query: { sha256: `in.(${hash},${badHash})` } });
+      await removeObjects(cfg, RECEIPTS_BUCKET, [hash, badHash, ...staged]);
     }
   }, 30_000);
+
+  it("counts upload links in the database as their own kind", async () => {
+    vi.stubEnv("SOLANA_SPONSOR_SECRET", "made-up-sponsor-secret");
+    const device = `live-test-${randomUUID()}`;
+    try {
+      expect(await takeLimit("upload", { device, ip: null, wallet })).toEqual({ ok: true });
+      const { rows } = await rest(cfg, "select", "costsnap_limit_events", { query: { select: "kind", wallet_hash: `eq.${hashSubject("wallet", wallet)}` } });
+      expect(rows).toEqual([{ kind: "upload" }]);
+    } finally {
+      await rest(cfg, "delete", "costsnap_limit_events", { query: { wallet_hash: `eq.${hashSubject("wallet", wallet)}` } });
+    }
+  });
+
+  it("runs the daily clean-up: old staging uploads, files no proof names, but never a file a proof names", async () => {
+    const day = 86_400_000;
+    const old = new Date(Date.now() - 8 * day).toISOString();
+    const file = (name: string) => new Uint8Array(Buffer.from(`${MANUAL_RECEIPT_PREFIX}${name} ${randomUUID()}\n`));
+    const unused = file("unused");
+    const named = file("named");
+    const stale = file("stale upload");
+    const [unusedHash, namedHash, staleHash] = [unused, named, stale].map((b) => sha256(b)) as [string, string, string];
+    const signature = randomSignature();
+    try {
+      for (const [hash, bytes] of [
+        [unusedHash, unused],
+        [namedHash, named],
+      ] as const) {
+        await uploadBytes(cfg, RECEIPTS_BUCKET, hash, bytes, "text/plain");
+        await rest(cfg, "insert", "costsnap_receipt_files", { body: { sha256: hash, bytes: bytes.length, content_type: "text/plain", first_wallet: wallet, stored_at: old } });
+        await rest(cfg, "insert", "costsnap_receipt_holders", { body: { sha256: hash, wallet, verified_at: old } });
+      }
+      const text = attestationText({
+        signer: wallet,
+        receiptHash: namedHash,
+        receipt: { amount: 12, currency: "EUR", date: "2026-12-05", time: "10:00", timeZone: "Europe/Lisbon" },
+        payment: { signature: randomSignature(), payer: wallet, amount: 13.3, symbol: "USDC", time: "2026-12-05T10:02:00Z" },
+        rate: { fiat: 0.9, currency: "EUR", usd: 1, granularity: "hourly", at: "2026-12-05T10:00:00Z", source: "CoinGecko hourly price" },
+        fx: null,
+        value: 11.97,
+        sample: false,
+        issuedAt: "2026-12-05T10:05:00Z",
+      });
+      await recordProof(cfg, { signature, text, parsed: parseAttestationText(text)!, network: "mainnet" });
+      const stalePath = stagingPath(wallet, staleHash);
+      await uploadBytes(cfg, RECEIPTS_BUCKET, stalePath, stale, "text/plain");
+      await rest(cfg, "insert", "costsnap_staging", { body: { path: stalePath, wallet, sha256: staleHash, created_at: new Date(Date.now() - 4 * 3_600_000).toISOString() } });
+
+      const report = await runPurge(cfg);
+      expect(report).toMatchObject({ ok: true, failed: [], skipped: [] });
+      for (const n of Object.values(report.counts)) expect(Number.isInteger(n)).toBe(true);
+      expect(report.counts.staging).toBeGreaterThanOrEqual(1);
+      expect(report.counts.unusedFiles).toBeGreaterThanOrEqual(1);
+
+      expect(await download(cfg, RECEIPTS_BUCKET, stalePath)).toBeNull();
+      expect(await download(cfg, RECEIPTS_BUCKET, unusedHash)).toBeNull();
+      expect(await receiptFile(cfg, unusedHash)).toBeNull();
+      expect(await heldFile(cfg, unusedHash, wallet)).toBeNull();
+      // The file a proof names stays, held by its wallet.
+      expect(await download(cfg, RECEIPTS_BUCKET, namedHash)).toEqual(Buffer.from(named));
+      expect(await heldFile(cfg, namedHash, wallet)).toMatchObject({ sha256: namedHash });
+    } finally {
+      await rest(cfg, "delete", "costsnap_proofs", { query: { signature: `eq.${signature}` } });
+      await rest(cfg, "delete", "costsnap_receipt_holders", { query: { wallet: `eq.${wallet}` } });
+      await rest(cfg, "delete", "costsnap_receipt_files", { query: { sha256: `in.(${unusedHash},${namedHash},${staleHash})` } });
+      await rest(cfg, "delete", "costsnap_staging", { query: { wallet: `eq.${wallet}` } });
+      await removeObjects(cfg, RECEIPTS_BUCKET, [unusedHash, namedHash, stagingPath(wallet, staleHash)]);
+    }
+  }, 60_000);
 
   it("files a written proof with the fields prepared for its text, lists it, counts it and logs the reading", async () => {
     const { accountOf } = await import("./account");
@@ -148,13 +244,12 @@ describe.skipIf(!TEST_URL || !TEST_KEY)("Supabase on a local stack", () => {
       const account = await accountOf(wallet);
       expect(account).toMatchObject({ proofCount: 1, features: { storage: true }, telegram: { linked: false }, identity: { status: "none" } });
 
-      audit(new Request("http://localhost/api/read", { headers: { "x-costsnap-device": "live-test-device" } }), {
-        kind: "read",
-        receiptSha256: receiptHash,
-        data: { ok: true, fields },
-      });
+      const reader = new Request("http://localhost/api/read", { headers: { "x-costsnap-device": "live-test-device" } });
+      audit(reader, { kind: "read", receiptSha256: receiptHash, data: { ok: true, fields } });
       await settleLater();
-      expect(await latestRead(cfg, receiptHash)).toEqual({ ok: true, fields });
+      expect(await latestRead(cfg, receiptHash, clientHashes(clientKey(reader.headers)))).toEqual({ id: expect.any(Number), data: { ok: true, fields } });
+      // Another phone's reading is not this one's.
+      expect(await latestRead(cfg, receiptHash, clientHashes(clientKey(new Headers({ "x-costsnap-device": "another-device" }))))).toBeNull();
     } finally {
       await rest(cfg, "delete", "costsnap_proofs", { query: { signature: `eq.${signature}` } });
       await rest(cfg, "delete", "costsnap_prepared", { query: { text_sha256: `eq.${textSha256(text)}` } });

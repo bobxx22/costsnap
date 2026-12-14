@@ -53,7 +53,8 @@ afterEach(() => {
 });
 
 describe("POST /api/proofs", () => {
-  it("lists the signed-in wallet's proofs only", async () => {
+  it("lists the signed-in wallet's proofs only, with the files it holds", async () => {
+    let holder = true;
     const { calls } = fakeSupabase((call) => {
       if (call.path === "/rest/v1/costsnap_proofs") {
         return json([
@@ -72,7 +73,11 @@ describe("POST /api/proofs", () => {
           },
         ]);
       }
-      if (call.path === "/rest/v1/costsnap_receipt_files") return json([{ sha256: HASH }]);
+      if (call.path === "/rest/v1/costsnap_receipt_files") return json([{ sha256: HASH, bytes: 10, content_type: "image/jpeg" }]);
+      if (call.path === "/rest/v1/costsnap_receipt_holders") {
+        // The file is held for this wallet only when its own upload of it was checked.
+        return json(call.url.searchParams.get("wallet") === `eq.${WALLET}` && holder ? [{ sha256: HASH, wallet: WALLET, verified_at: "2026-12-08T11:09:00Z" }] : []);
+      }
       return undefined;
     });
     const res = await post(createSession(WALLET, SECRET).session);
@@ -88,6 +93,11 @@ describe("POST /api/proofs", () => {
       valuation: { receipt: { amount: 100, currency: "EUR", merchant: null }, valueInReceiptCurrency: 100.08 },
     });
     expect(calls[0]!.url.searchParams.get("signer")).toBe(`eq.${WALLET}`);
+
+    // A stored file the wallet never uploaded itself is not its file.
+    holder = false;
+    const again = (await (await post(createSession(WALLET, SECRET).session)).json()) as { proofs: Array<Record<string, unknown>> };
+    expect(again.proofs[0]).toMatchObject({ id: "ProofSig111", fileStored: false });
   });
 
   it("answers an empty list without Supabase, and 503 when the database cannot be read", async () => {

@@ -43,6 +43,7 @@ const NAMES = [
   "DIDIT_WORKFLOW_ID",
   "DIDIT_WEBHOOK_SECRET",
   "DIDIT_TEST_MODE",
+  "CRON_SECRET",
 ];
 
 const vercel = (cliArgs, input) =>

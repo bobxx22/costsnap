@@ -24,9 +24,9 @@ import type { UiError } from "@/lib/contract";
 import { env, MissingConfigError, publicBaseUrl, requireEnv, solanaNetwork, solanaRpcUrl } from "@/lib/env";
 import { HttpError } from "@/lib/http";
 import { later } from "@/lib/later";
-import { clientKey, proofsPerDay, refundLimit, takeLimit } from "@/lib/limits";
+import { clientKey, proofsPerDay, refundLimit, takeLimit, takeLocalLimit } from "@/lib/limits";
 import { recordProof } from "@/lib/proof-index";
-import { receiptFile } from "@/lib/receipt-store";
+import { heldFile } from "@/lib/receipt-store";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
 import { SAMPLE } from "@/lib/sample";
 import { supabaseConfig } from "@/lib/supabase";
@@ -185,26 +185,33 @@ export async function POST(req: Request) {
     return fail({ kind: "sign_rejected", message: "The wallet's signature does not match the proof. Sign again.", retryable: true });
   }
 
-  // Receipt escrow: with storage on, the server must hold the receipt file the text names before the proof is written,
-  // unless it is the bundled sample file. Checked before anything is counted; when storage cannot be reached, nothing
-  // is written (fail closed).
+  // A signed text can be sent again and again for its 30 minutes: this instance answers at most 30 a minute per phone,
+  // wallet and network before anything is looked up, counted or logged for them.
+  const client = clientKey(req.headers, body.wallet);
+  const tries = takeLocalLimit("attest_try", client);
+  if (!tries.ok) return fail(tries.error, 429);
+
+  const key = createHash("sha256").update(body.message).digest("hex");
+
+  // Receipt escrow: with storage on, the signing wallet must hold the receipt file the text names (its own upload was
+  // checked) before the proof is written, unless it is the bundled sample file. Checked before anything is counted;
+  // when storage cannot be reached, nothing is written (fail closed).
   const cfg = supabaseConfig();
   if (cfg && parsed.receiptHash !== SAMPLE.receiptHash) {
     let held: boolean;
     try {
-      held = (await receiptFile(cfg, parsed.receiptHash)) !== null;
+      held = (await heldFile(cfg, parsed.receiptHash, parsed.signer)) !== null;
     } catch (err) {
       console.warn(`attest: receipt storage failed (${err instanceof HttpError ? err.message : "error"})`);
-      failed(req, parsed, STORAGE_DOWN, "storage_unavailable");
+      failed(req, parsed, key, STORAGE_DOWN, "storage_unavailable");
       return fail(STORAGE_DOWN, 503);
     }
     if (!held) {
-      failed(req, parsed, RECEIPT_MISSING, "receipt_missing");
+      failed(req, parsed, key, RECEIPT_MISSING, "receipt_missing");
       return NextResponse.json<AttestResponse>({ ok: false, code: "receipt_missing", error: RECEIPT_MISSING }, { status: 409 });
     }
   }
 
-  const key = createHash("sha256").update(body.message).digest("hex");
   let write = writes.get(key);
   const shared = write !== undefined;
   if (!write) {
@@ -222,7 +229,6 @@ export async function POST(req: Request) {
       // Right after the sponsor could not pay, refuse at once: no count, no reads of Solana.
       if (unfundedRecently()) throw new AttestationSendError("the sponsor could not pay a moment ago", "unfunded");
       const kind = parsed.sample ? "sample_attest" : "attest";
-      const client = clientKey(req.headers, body.wallet);
       const limit = await takeLimit(kind, client);
       if (!limit.ok) throw new LimitReached(limit.error);
       const sponsor = await sponsorFromSecret(sponsorSecret);
@@ -269,7 +275,7 @@ export async function POST(req: Request) {
     written = await write;
   } catch (err) {
     const [error, status, reason] = failureOf(err);
-    failed(req, parsed, error, reason);
+    failed(req, parsed, key, error, reason);
     return fail(error, status);
   }
   // Filed and logged on every success, a proof already on chain included; filing is idempotent by signature. Once
@@ -307,8 +313,27 @@ function failureOf(err: unknown): [UiError, number, string] {
   return [{ kind: "network", message: "No connection to Solana. Your receipt is kept; try again.", retryable: true }, 502, "network"];
 }
 
-/** Logs a proof that was not written, for a text this server sealed and the wallet signed. */
-function failed(req: Request, parsed: ParsedAttestation, error: UiError, reason: string): void {
+/**
+ * Failures this instance has logged, by "<SHA-256 of the text>|<reason>", until the text expires (ms): a text sent again
+ * and again fails the same way each time, and one row says so.
+ */
+const loggedFailures = new Map<string, number>();
+const MAX_LOGGED_FAILURES = 10_000;
+
+/**
+ * Logs a proof that was not written, for a text this server sealed and the wallet signed: at most once per text and
+ * reason on this instance while the text lives.
+ */
+function failed(req: Request, parsed: ParsedAttestation, textKey: string, error: UiError, reason: string): void {
+  const now = Date.now();
+  const id = `${textKey}|${reason}`;
+  if ((loggedFailures.get(id) ?? 0) > now) return;
+  if (loggedFailures.size >= MAX_LOGGED_FAILURES) {
+    for (const [key, until] of loggedFailures) if (until <= now) loggedFailures.delete(key);
+    while (loggedFailures.size >= MAX_LOGGED_FAILURES) loggedFailures.delete(loggedFailures.keys().next().value!);
+  }
+  loggedFailures.delete(id);
+  loggedFailures.set(id, Date.parse(parsed.issuedAt) + ATTESTATION_TTL_MS);
   audit(req, {
     kind: "attest_failed",
     wallet: parsed.signer,

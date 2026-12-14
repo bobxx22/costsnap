@@ -6,8 +6,8 @@ import { audit } from "@/lib/audit";
 import type { UiError } from "@/lib/contract";
 import { env } from "@/lib/env";
 import { HttpError } from "@/lib/http";
-import { clientKey, takeLocalLimit } from "@/lib/limits";
-import { ensureReceipt, type EnsureResult } from "@/lib/receipt-store";
+import { clientKey, takeLimit, takeLocalLimit } from "@/lib/limits";
+import { ensureReceipt, stagingLink, type EnsureResult } from "@/lib/receipt-store";
 import { SAMPLE } from "@/lib/sample";
 import { supabaseConfig } from "@/lib/supabase";
 
@@ -33,8 +33,10 @@ const UNREACHABLE: UiError = {
 };
 
 /**
- * Makes sure the server holds the receipt file a prepared text names, before the wallet signs it: answers stored, or
- * a link to PUT the file to (then the app asks again, and the server reads the file back and checks it).
+ * Makes sure the wallet that signs a prepared text holds the receipt file it names, before the wallet signs: answers
+ * stored, or a link to PUT the file to (then the app asks again, and the server reads the file back and checks it).
+ * The link is always for the wallet's own staging path: another wallet's checked file never counts, and no link ever
+ * reaches the path a checked file is kept under.
  */
 export async function POST(req: Request) {
   const refused = refuseForeign(req, FOREIGN);
@@ -57,15 +59,15 @@ export async function POST(req: Request) {
   const cfg = supabaseConfig();
   if (!cfg) return success<Stored>({ stored: true });
 
-  const limit = takeLocalLimit("upload", clientKey(req.headers, parsed.signer));
-  if (!limit.ok) return failure(limit.error, 429);
+  const client = clientKey(req.headers, parsed.signer);
+  const calls = takeLocalLimit("upload_call", client);
+  if (!calls.ok) return failure(calls.error, 429);
 
   let result: EnsureResult;
   try {
     result = await ensureReceipt(cfg, parsed.receiptHash, parsed.signer);
   } catch (err) {
-    console.warn(`receipt upload: storage failed (${err instanceof HttpError ? err.message : "error"})`);
-    return failure(UNREACHABLE, 503);
+    return unreachable(err);
   }
 
   const event = { kind: "upload" as const, wallet: parsed.signer, receiptSha256: parsed.receiptHash };
@@ -74,7 +76,22 @@ export async function POST(req: Request) {
     return success<Stored>({ stored: true });
   }
   if (result.rejected) audit(req, { ...event, data: { stored: false, rejected: result.rejected, removed: result.removed } });
-  return success<Stored>({ stored: false, uploadUrl: result.uploadUrl });
+
+  // Each link lets the phone store up to 25 MiB for a while: counted in the database, for everyone together too.
+  const links = await takeLimit("upload", client);
+  if (!links.ok) return failure(links.error, 429);
+  let uploadUrl: string;
+  try {
+    uploadUrl = await stagingLink(cfg, parsed.receiptHash, parsed.signer);
+  } catch (err) {
+    return unreachable(err);
+  }
+  return success<Stored>({ stored: false, uploadUrl });
+}
+
+function unreachable(err: unknown) {
+  console.warn(`receipt upload: storage failed (${err instanceof HttpError ? err.message : "error"})`);
+  return failure(UNREACHABLE, 503);
 }
 
 type Stored = OkData<UploadResponse>;

@@ -1,12 +1,25 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fakeSupabase, json, storageMissing, type FakeCall } from "@/test/fake-supabase";
-import { MANUAL_RECEIPT_PREFIX, MAX_RECEIPT_BYTES, ensureReceipt, heldReceipts, sniffReceipt, verifyStoredReceipt } from "./receipt-store";
+import { fakeSupabase, type FakeCall } from "@/test/fake-supabase";
+import { FakeTables } from "@/test/fake-tables";
+import {
+  ensureReceipt,
+  heldFile,
+  heldFilesOf,
+  isStagingPath,
+  MANUAL_RECEIPT_PREFIX,
+  MAX_RECEIPT_BYTES,
+  RECEIPTS_BUCKET,
+  sniffReceipt,
+  stagingLink,
+  stagingPath,
+} from "./receipt-store";
 import { SAMPLE } from "./sample";
 import { supabaseConfig } from "./supabase";
 
-// Files below are a few made-up bytes with the right signatures; the wallet is made up.
-const WALLET = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+// Files below are a few made-up bytes with the right signatures; the wallets are made up.
+const ALICE = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+const BOB = "Bx7Wd9F4h2Kq8zLmN3pR5tV6yA1cE2gH4jK6mP8qS9u";
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const bytesOf = (...parts: Array<string | number[]>) =>
   new Uint8Array(Buffer.concat(parts.map((p) => (typeof p === "string" ? Buffer.from(p, "latin1") : Buffer.from(p)))));
@@ -21,6 +34,7 @@ const ftyp = (major: string, ...compatible: string[]) => {
 };
 const PDF = bytesOf("\n\n%PDF-1.7\n1 0 obj");
 const MANUAL = bytesOf(`${MANUAL_RECEIPT_PREFIX}merchant: Kavarnia\ntotal: 346.50 UAH\n`);
+const HASH = sha(JPEG);
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -56,145 +70,230 @@ describe("receipt types, from the bytes", () => {
   });
 });
 
-/** Storage holding `objects` by path, an empty receipt_files table, and the calls made. */
-function storage(objects: Record<string, Uint8Array | Response>, opts: { rows?: string[]; dbDown?: boolean } = {}) {
-  const rows = new Set(opts.rows ?? []);
-  return fakeSupabase((call: FakeCall) => {
-    if (call.path.startsWith("/rest/v1/costsnap_receipt_files")) {
-      if (opts.dbDown) return new Response("down", { status: 503 });
-      if (call.method === "GET") {
-        const wanted = call.url.searchParams.get("sha256")!.replace(/^eq\./, "");
-        return json(rows.has(wanted) ? [{ sha256: wanted, bytes: 10, content_type: "image/jpeg", first_wallet: WALLET, stored_at: "2026-12-13T10:00:00Z" }] : []);
-      }
-      if (call.method === "POST") {
-        rows.add((call.json as { sha256: string }).sha256);
-        return new Response(null, { status: 201 });
-      }
+describe("staging paths", () => {
+  it("are per wallet and never a final path", () => {
+    expect(stagingPath(ALICE, HASH)).toBe(`incoming/${ALICE}/${HASH}`);
+    expect(isStagingPath(stagingPath(ALICE, HASH))).toBe(true);
+    for (const path of [HASH, `incoming/${ALICE}`, `incoming/../${HASH}`, `incoming/${ALICE}/${HASH}/x`, `incoming/${ALICE}/${HASH.toUpperCase()}`]) {
+      expect(isStagingPath(path)).toBe(false);
     }
-    const download = /^\/storage\/v1\/object\/authenticated\/costsnap-receipts\/(\w+)$/.exec(call.path);
-    if (download) {
-      const object = objects[download[1]!];
-      return object instanceof Response ? object : object ? new Response(new Uint8Array(object)) : storageMissing();
-    }
-    if (call.method === "DELETE" && call.path === "/storage/v1/object/costsnap-receipts") {
-      const paths = (call.json as { prefixes: string[] }).prefixes;
-      for (const p of paths) delete objects[p];
-      return json(paths.map((name) => ({ name })));
-    }
-    const sign = /^\/storage\/v1\/object\/upload\/sign\/costsnap-receipts\/(\w+)$/.exec(call.path);
-    if (sign) return json({ url: `/object/upload/sign/costsnap-receipts/${sign[1]}?token=made-up`, token: "made-up" });
-    return undefined;
-  });
-}
-
-describe("checking a stored receipt", () => {
-  it("files a good object once its hash, size and type check out", async () => {
-    const hash = sha(JPEG);
-    const { calls } = storage({ [hash]: JPEG });
-    expect(await verifyStoredReceipt(supabaseConfig()!, hash, WALLET)).toEqual({ ok: true, bytes: JPEG.length, contentType: "image/jpeg" });
-    const insert = calls.find((c) => c.method === "POST" && c.path === "/rest/v1/costsnap_receipt_files")!;
-    expect(insert.json).toEqual({ sha256: hash, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: WALLET });
-    expect(insert.headers.get("prefer")).toContain("resolution=ignore-duplicates");
-    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
-  });
-
-  it("deletes an object whose bytes are not the file its name says", async () => {
-    const hash = sha(JPEG);
-    const objects: Record<string, Uint8Array> = { [hash]: PNG };
-    const { calls } = storage(objects);
-    expect(await verifyStoredReceipt(supabaseConfig()!, hash, WALLET)).toEqual({ ok: false, reason: "wrong_hash", removed: true });
-    expect(objects[hash]).toBeUndefined();
-    expect(calls.some((c) => c.path === "/rest/v1/costsnap_receipt_files" && c.method === "POST")).toBe(false);
-  });
-
-  it("deletes an object of a type that is not allowed", async () => {
-    const gif = bytesOf("GIF89a", "pixels");
-    const hash = sha(gif);
-    const objects: Record<string, Uint8Array> = { [hash]: gif };
-    storage(objects);
-    expect(await verifyStoredReceipt(supabaseConfig()!, hash, WALLET)).toEqual({ ok: false, reason: "unsupported_type", removed: true });
-    expect(objects[hash]).toBeUndefined();
-  });
-
-  it("deletes an object over 25 MiB without reading it", async () => {
-    const hash = "ef".repeat(32);
-    const objects: Record<string, Response> = {
-      [hash]: new Response(new Uint8Array(16), { headers: { "content-length": String(MAX_RECEIPT_BYTES + 1) } }),
-    };
-    storage(objects);
-    expect(await verifyStoredReceipt(supabaseConfig()!, hash, WALLET)).toEqual({ ok: false, reason: "too_large", removed: true });
-    expect(objects[hash]).toBeUndefined();
-  });
-
-  it("says when nothing was stored yet", async () => {
-    const { calls } = storage({});
-    expect(await verifyStoredReceipt(supabaseConfig()!, "ab".repeat(32), WALLET)).toEqual({ ok: false, reason: "missing" });
-    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(() => stagingPath("../x", HASH)).toThrow();
+    expect(() => stagingPath(ALICE, "not-a-hash")).toThrow();
   });
 });
 
-describe("making sure a receipt is held", () => {
+/** The fake project, its calls, and the config pointing at it. */
+function project() {
+  const db = new FakeTables();
+  const { calls } = fakeSupabase(db.handle);
+  return { db, calls, cfg: supabaseConfig()! };
+}
+const object = (db: FakeTables, path: string) => db.objects.get(`${RECEIPTS_BUCKET}/${path}`);
+const uploadsTo = (calls: FakeCall[], path: string) => calls.filter((c) => c.method === "POST" && c.path === `/storage/v1/object/${RECEIPTS_BUCKET}/${path}`);
+const deletes = (calls: FakeCall[]) =>
+  calls.filter((c) => c.method === "DELETE" && c.path === `/storage/v1/object/${RECEIPTS_BUCKET}`).flatMap((c) => (c.json as { prefixes: string[] }).prefixes);
+
+describe("making sure a wallet holds a receipt file", () => {
   it("needs nothing for the bundled sample file", async () => {
-    const { calls } = storage({});
-    expect(await ensureReceipt(supabaseConfig()!, SAMPLE.receiptHash, WALLET)).toEqual({ stored: true, via: "sample" });
+    const { calls, cfg } = project();
+    expect(await ensureReceipt(cfg, SAMPLE.receiptHash, ALICE)).toEqual({ stored: true, via: "sample" });
     expect(calls).toHaveLength(0);
   });
 
-  it("answers from the row without reading the file again", async () => {
-    const hash = sha(JPEG);
-    const { calls } = storage({}, { rows: [hash] });
-    expect(await ensureReceipt(supabaseConfig()!, hash, WALLET)).toEqual({ stored: true, via: "held" });
-    expect(calls).toHaveLength(1);
+  it("asks for an upload when nothing was uploaded, and links only the wallet's staging path", async () => {
+    const { db, calls, cfg } = project();
+    expect(await ensureReceipt(cfg, HASH, ALICE)).toEqual({ stored: false, rejected: null, removed: false });
+    const before = Date.now();
+    const url = await stagingLink(cfg, HASH, ALICE);
+    expect(url).toBe(`https://project.supabase.example/storage/v1/object/upload/sign/${RECEIPTS_BUCKET}/incoming/${ALICE}/${HASH}?token=made-up-upload-token`);
+    // Recorded before the link is made, so the clean-up finds whatever comes through it.
+    const signIndex = calls.findIndex((c) => c.path.startsWith("/storage/v1/object/upload/sign/"));
+    const recordIndex = calls.findIndex((c) => c.path === "/rest/v1/costsnap_staging");
+    expect(recordIndex).toBeLessThan(signIndex);
+    expect(calls[recordIndex]!.url.searchParams.get("on_conflict")).toBe("path");
+    expect(db.rows("costsnap_staging")).toEqual([
+      expect.objectContaining({ path: `incoming/${ALICE}/${HASH}`, wallet: ALICE, sha256: HASH, created_at: expect.any(String) }),
+    ]);
+    expect(Date.parse(String(db.rows("costsnap_staging")[0]!.created_at))).toBeGreaterThanOrEqual(before - 1000);
+    // A repeated PUT (its answer lost) still works: the next check reads whatever is there.
+    expect(calls[signIndex]!.headers.get("x-upsert")).toBe("true");
+    // A new link restarts the path's three hours, without a second row.
+    await stagingLink(cfg, HASH, ALICE);
+    expect(db.rows("costsnap_staging")).toHaveLength(1);
   });
 
-  it("hands out an absolute upload link that cannot replace a stored file", async () => {
-    const hash = sha(JPEG);
-    const { calls } = storage({});
-    const result = await ensureReceipt(supabaseConfig()!, hash, WALLET);
-    expect(result).toEqual({
-      stored: false,
-      uploadUrl: `https://project.supabase.example/storage/v1/object/upload/sign/costsnap-receipts/${hash}?token=made-up`,
-      rejected: null,
-      removed: false,
+  it("checks the upload, stores the checked bytes under the final path itself, and holds the file for that wallet", async () => {
+    const { db, calls, cfg } = project();
+    const staged = stagingPath(ALICE, HASH);
+    await stagingLink(cfg, HASH, ALICE);
+    db.putObject(RECEIPTS_BUCKET, staged, JPEG, "image/jpeg");
+
+    expect(await ensureReceipt(cfg, HASH, ALICE)).toEqual({ stored: true, via: "verified", bytes: JPEG.length, contentType: "image/jpeg" });
+    // The server wrote the final path, without upsert, with the bytes it checked.
+    const [upload] = uploadsTo(calls, HASH);
+    expect(upload!.headers.get("x-upsert")).toBeNull();
+    expect(upload!.headers.get("content-type")).toBe("image/jpeg");
+    expect(object(db, HASH)!.bytes).toEqual(JPEG);
+    expect(db.rows("costsnap_receipt_files")).toEqual([
+      expect.objectContaining({ sha256: HASH, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: ALICE }),
+    ]);
+    expect(db.rows("costsnap_receipt_holders")).toEqual([expect.objectContaining({ sha256: HASH, wallet: ALICE, verified_at: expect.any(String) })]);
+    // The staging object and its row are gone.
+    expect(object(db, staged)).toBeUndefined();
+    expect(db.rows("costsnap_staging")).toEqual([]);
+
+    // From now on: held, answered from the rows without reading anything.
+    const before = calls.length;
+    expect(await ensureReceipt(cfg, HASH, ALICE)).toEqual({ stored: true, via: "held" });
+    expect(calls.slice(before).every((c) => c.path.startsWith("/rest/v1/"))).toBe(true);
+  });
+
+  it("never counts another wallet's file: knowing the hash only gets a staging link (S1)", async () => {
+    const { db, calls, cfg } = project();
+    db.put("costsnap_receipt_files", { sha256: HASH, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: ALICE, stored_at: "2026-12-01T10:00:00Z" })
+      .put("costsnap_receipt_holders", { sha256: HASH, wallet: ALICE, verified_at: "2026-12-01T10:00:00Z" })
+      .putObject(RECEIPTS_BUCKET, HASH, JPEG, "image/jpeg");
+
+    expect(await ensureReceipt(cfg, HASH, BOB)).toEqual({ stored: false, rejected: null, removed: false });
+    expect(await heldFile(cfg, HASH, BOB)).toBeNull();
+
+    // Bob uploads the same bytes himself: now he holds it too. The stored file is not written again.
+    db.putObject(RECEIPTS_BUCKET, stagingPath(BOB, HASH), JPEG, "image/jpeg");
+    expect(await ensureReceipt(cfg, HASH, BOB)).toMatchObject({ stored: true, via: "verified" });
+    expect(uploadsTo(calls, HASH)).toHaveLength(0);
+    expect(db.rows("costsnap_receipt_files")).toEqual([expect.objectContaining({ first_wallet: ALICE })]);
+    expect(db.rows("costsnap_receipt_holders").map((r) => r.wallet).sort()).toEqual([ALICE, BOB].sort());
+    expect(await heldFile(cfg, HASH, BOB)).toMatchObject({ sha256: HASH, contentType: "image/jpeg" });
+  });
+
+  it("deletes only the staging object of a bad upload, never the final path (S2)", async () => {
+    const { db, calls, cfg } = project();
+    db.put("costsnap_receipt_files", { sha256: HASH, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: ALICE, stored_at: "2026-12-01T10:00:00Z" })
+      .putObject(RECEIPTS_BUCKET, HASH, JPEG, "image/jpeg");
+    for (const [bytes, rejected] of [
+      [PNG, "wrong_hash"],
+      [new Uint8Array(0), "empty"],
+    ] as const) {
+      db.putObject(RECEIPTS_BUCKET, stagingPath(BOB, HASH), bytes, "image/jpeg");
+      expect(await ensureReceipt(cfg, HASH, BOB)).toEqual({ stored: false, rejected, removed: true });
+      expect(object(db, stagingPath(BOB, HASH))).toBeUndefined();
+    }
+    const gif = bytesOf("GIF89a", "pixels");
+    db.putObject(RECEIPTS_BUCKET, stagingPath(BOB, sha(gif)), gif, "image/gif");
+    expect(await ensureReceipt(cfg, sha(gif), BOB)).toMatchObject({ stored: false, rejected: "unsupported_type", removed: true });
+    expect(deletes(calls).every(isStagingPath)).toBe(true);
+    expect(object(db, HASH)!.bytes).toEqual(JPEG);
+    expect(db.rows("costsnap_receipt_holders")).toEqual([]);
+  });
+
+  it("deletes a staging upload over 25 MiB without reading it", async () => {
+    const db = new FakeTables();
+    const staged = stagingPath(ALICE, HASH);
+    db.putObject(RECEIPTS_BUCKET, staged, JPEG, "image/jpeg");
+    fakeSupabase((call) =>
+      call.method === "GET" && call.path.endsWith(staged)
+        ? new Response(new Uint8Array(16), { headers: { "content-length": String(MAX_RECEIPT_BYTES + 1) } })
+        : db.handle(call),
+    );
+    expect(await ensureReceipt(supabaseConfig()!, HASH, ALICE)).toEqual({ stored: false, rejected: "too_large", removed: true });
+    expect(object(db, staged)).toBeUndefined();
+  });
+
+  it("lets a stale check that read a bad upload delete nothing but the staging object, while another stores the file (S2 race)", async () => {
+    const db = new FakeTables();
+    const staged = stagingPath(BOB, HASH);
+    db.putObject(RECEIPTS_BUCKET, staged, PNG, "image/jpeg");
+    let downloads = 0;
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => (release = resolve));
+    const { calls } = fakeSupabase(async (call) => {
+      if (call.method === "GET" && call.path === `/storage/v1/object/authenticated/${RECEIPTS_BUCKET}/${staged}` && ++downloads === 1) {
+        // The first check reads the junk, then is slow to finish.
+        const junk = db.handle(call) as Response;
+        await stalled;
+        return junk;
+      }
+      return db.handle(call);
     });
-    const sign = calls.find((c) => c.path.startsWith("/storage/v1/object/upload/sign/"))!;
-    expect(sign.headers.get("x-upsert")).toBeNull();
-  });
-
-  it("checks an uploaded file, then answers from its row", async () => {
-    const hash = sha(MANUAL);
-    storage({ [hash]: MANUAL });
     const cfg = supabaseConfig()!;
-    expect(await ensureReceipt(cfg, hash, WALLET)).toEqual({ stored: true, via: "verified", bytes: MANUAL.length, contentType: "text/plain" });
-    expect(await ensureReceipt(cfg, hash, WALLET)).toEqual({ stored: true, via: "held" });
+    const stale = ensureReceipt(cfg, HASH, BOB);
+    await vi.waitFor(() => expect(downloads).toBe(1));
+    // Meanwhile the real file replaces the junk, and a second check stores it.
+    db.putObject(RECEIPTS_BUCKET, staged, JPEG, "image/jpeg");
+    expect(await ensureReceipt(cfg, HASH, BOB)).toMatchObject({ stored: true, via: "verified" });
+    release();
+    expect(await stale).toMatchObject({ stored: false, rejected: "wrong_hash" });
+
+    // The final path still holds the checked bytes: the stale check only deleted the staging path.
+    expect(object(db, HASH)!.bytes).toEqual(JPEG);
+    expect(deletes(calls).every(isStagingPath)).toBe(true);
+    // Nothing the phone uploads later reaches the final path: once held, staging is not even read.
+    db.putObject(RECEIPTS_BUCKET, staged, PNG, "image/jpeg");
+    expect(await ensureReceipt(cfg, HASH, BOB)).toEqual({ stored: true, via: "held" });
+    expect(object(db, HASH)!.bytes).toEqual(JPEG);
   });
 
-  it("deletes a bad upload and hands out a new link", async () => {
-    const hash = sha(JPEG);
-    const objects: Record<string, Uint8Array> = { [hash]: bytesOf("not the receipt") };
-    storage(objects);
-    const result = await ensureReceipt(supabaseConfig()!, hash, WALLET);
-    expect(result).toMatchObject({ stored: false, rejected: "wrong_hash", removed: true });
-    expect(objects[hash]).toBeUndefined();
+  it("accepts an object already at the final path only when it is the same file", async () => {
+    // Left by an upload link from before staging paths, without a row: read back once.
+    const { db, cfg } = project();
+    db.putObject(RECEIPTS_BUCKET, HASH, JPEG, "image/jpeg").putObject(RECEIPTS_BUCKET, stagingPath(ALICE, HASH), JPEG, "image/jpeg");
+    expect(await ensureReceipt(cfg, HASH, ALICE)).toMatchObject({ stored: true, via: "verified" });
+    expect(db.rows("costsnap_receipt_files")).toHaveLength(1);
+
+    const other = sha(MANUAL);
+    db.putObject(RECEIPTS_BUCKET, other, PNG, "image/png").putObject(RECEIPTS_BUCKET, stagingPath(ALICE, other), MANUAL, "text/plain");
+    await expect(ensureReceipt(cfg, other, ALICE)).rejects.toMatchObject({ status: 409, code: "stored_copy_differs" });
+    // Nothing is filed for it, and the object is not touched.
+    expect(db.rows("costsnap_receipt_files").map((r) => r.sha256)).toEqual([HASH]);
+    expect(await heldFile(cfg, other, ALICE)).toBeNull();
+    expect(object(db, other)!.bytes).toEqual(PNG);
+  });
+
+  it("checks a held wallet's file row too, and stores the file again when only the holder is left", async () => {
+    const { db, cfg } = project();
+    db.put("costsnap_receipt_holders", { sha256: HASH, wallet: ALICE, verified_at: "2026-12-01T10:00:00Z" });
+    expect(await ensureReceipt(cfg, HASH, ALICE)).toMatchObject({ stored: false });
+    db.putObject(RECEIPTS_BUCKET, stagingPath(ALICE, HASH), JPEG, "image/jpeg");
+    expect(await ensureReceipt(cfg, HASH, ALICE)).toMatchObject({ stored: true, via: "verified" });
+    expect(object(db, HASH)!.bytes).toEqual(JPEG);
+    // The wallet's first check stays its "since".
+    expect(await heldFile(cfg, HASH, ALICE)).toMatchObject({ verifiedAt: "2026-12-01T10:00:00Z" });
   });
 
   it("throws when the database cannot be reached", async () => {
-    storage({}, { dbDown: true });
-    await expect(ensureReceipt(supabaseConfig()!, sha(JPEG), WALLET)).rejects.toMatchObject({ status: 503 });
+    const { db, cfg } = project();
+    db.down.add("costsnap_receipt_holders");
+    db.downStatus = 400;
+    await expect(ensureReceipt(cfg, HASH, ALICE)).rejects.toMatchObject({ status: 400 });
   });
 });
 
-describe("which receipts are held", () => {
-  it("asks fifty at a time, for valid hashes only", async () => {
+describe("which files a wallet holds", () => {
+  it("needs both the wallet's holder row and the stored file", async () => {
+    const { db, cfg } = project();
+    db.put("costsnap_receipt_files", { sha256: HASH, bytes: 9, content_type: "image/jpeg", first_wallet: ALICE, stored_at: "2026-12-01T10:00:00Z" });
+    expect(await heldFile(cfg, HASH, ALICE)).toBeNull();
+    db.put("costsnap_receipt_holders", { sha256: HASH, wallet: ALICE, verified_at: "2026-12-02T10:00:00Z" });
+    expect(await heldFile(cfg, HASH, ALICE)).toEqual({ sha256: HASH, bytes: 9, contentType: "image/jpeg", verifiedAt: "2026-12-02T10:00:00Z" });
+    expect(await heldFile(cfg, HASH, BOB)).toBeNull();
+    expect(await heldFile(cfg, SAMPLE.receiptHash, ALICE)).toBeNull();
+    expect(await heldFile(cfg, "not-a-hash", ALICE)).toBeNull();
+  });
+
+  it("asks fifty at a time, for valid hashes and this wallet only", async () => {
+    const { db, calls, cfg } = project();
     const hashes = Array.from({ length: 60 }, (_, i) => createHash("sha256").update(String(i)).digest("hex"));
-    const { calls } = fakeSupabase((call) => {
-      const list = call.url.searchParams.get("sha256")!.replace(/^in\.\(|\)$/g, "").split(",");
-      return json(list.filter((h) => h.endsWith("a") || h.endsWith("b")).map((sha256) => ({ sha256 })));
-    });
-    const held = await heldReceipts(supabaseConfig()!, [...hashes, "not-a-hash", hashes[0]!]);
-    expect(calls).toHaveLength(2);
-    expect([...held].sort()).toEqual(hashes.filter((h) => h.endsWith("a") || h.endsWith("b")).sort());
-    expect(await heldReceipts(supabaseConfig()!, [])).toEqual(new Set());
-    expect(calls).toHaveLength(2);
+    for (const [i, h] of hashes.entries()) {
+      db.put("costsnap_receipt_files", { sha256: h, bytes: 1, content_type: "application/pdf", first_wallet: ALICE, stored_at: "2026-12-01T10:00:00Z" });
+      if (i % 2 === 0) db.put("costsnap_receipt_holders", { sha256: h, wallet: ALICE, verified_at: "2026-12-01T10:00:00Z" });
+      else db.put("costsnap_receipt_holders", { sha256: h, wallet: BOB, verified_at: "2026-12-01T10:00:00Z" });
+    }
+    const held = await heldFilesOf(cfg, ALICE, [...hashes, "not-a-hash", hashes[0]!]);
+    expect([...held.keys()].sort()).toEqual(hashes.filter((_, i) => i % 2 === 0).sort());
+    // Two batches, each one request per table.
+    expect(calls.filter((c) => c.path === "/rest/v1/costsnap_receipt_holders")).toHaveLength(2);
+    expect(calls.filter((c) => c.path === "/rest/v1/costsnap_receipt_files")).toHaveLength(2);
+    expect(await heldFilesOf(cfg, ALICE, [])).toEqual(new Map());
+    expect(calls).toHaveLength(4);
   });
 });

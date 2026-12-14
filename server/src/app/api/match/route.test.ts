@@ -4,6 +4,7 @@ import type { MatchOption, MatchResponse } from "@/lib/api";
 import { MissingConfigError } from "@/lib/env";
 import { settleLater } from "@/lib/later";
 import { fakeSupabase, json, type FakeCall } from "@/test/fake-supabase";
+import { FakeTables } from "@/test/fake-tables";
 
 const runMatch = vi.fn();
 const defaultMatchDeps = vi.fn();
@@ -13,6 +14,7 @@ vi.mock("@/lib/match-service", () => ({ runMatch, defaultMatchDeps }));
 vi.mock("@/lib/limits", async (importOriginal) => ({ ...(await importOriginal<object>()), takeLimit }));
 
 const { POST } = await import("./route");
+const { clientHashes, clientKey } = await import("@/lib/limits");
 
 // Made-up request values.
 const body = {
@@ -171,6 +173,33 @@ describe("POST /api/match", () => {
     }
   });
 
+  it("refuses a pasted transaction signature together with the sample, before counting or matching (S3)", async () => {
+    const pasted = "5kQm3Wb1nqR8sGkC7vYjZx2hT9pLaE4dF6uN1cV8bX3rM2oPq7sYtUv9wZxA1bC2dE3fG4hJ5kL6mN7pQ8rS9tU";
+    const res = await post({ ...body, paymentSignature: pasted });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      ok: false,
+      error: { kind: "unknown", message: "The request was not understood. Go back and try again.", retryable: false },
+    });
+    expect(takeLimit).not.toHaveBeenCalled();
+    expect(runMatch).not.toHaveBeenCalled();
+    expect(defaultMatchDeps).not.toHaveBeenCalled();
+  });
+
+  it("counts a lookup by signature as a search, with the CoinGecko calls counted (S3)", async () => {
+    runMatch.mockResolvedValue({ ok: true, options: [], suggested: null });
+    const pasted = "5kQm3Wb1nqR8sGkC7vYjZx2hT9pLaE4dF6uN1cV8bX3rM2oPq7sYtUv9wZxA1bC2dE3fG4hJ5kL6mN7pQ8rS9tU";
+    expect((await post({ ...body, sample: undefined, paymentSignature: pasted })).status).toBe(200);
+    expect(takeLimit).toHaveBeenCalledWith("match", expect.objectContaining({ wallet: body.wallet }));
+    expect(defaultMatchDeps).toHaveBeenCalledWith({ sample: false });
+    // Once the day's CoinGecko calls are used, it stops like any search of a person's own receipt.
+    vi.stubEnv("COINGECKO_DAILY_CALLS", "1");
+    const { countCoinGeckoCall } = await import("@/lib/limits");
+    countCoinGeckoCall();
+    expect((await post({ ...body, sample: false, paymentSignature: pasted })).status).toBe(429);
+    vi.unstubAllEnvs();
+  });
+
   it("accepts a receipt without a time and without the sample flag", async () => {
     runMatch.mockResolvedValue({ ok: true, options: [], suggested: null });
     const { sample: _sample, ...rest } = body;
@@ -213,7 +242,7 @@ describe("POST /api/match: what is kept and logged", () => {
   }
 
   it("keeps each offered text's fields and valuation, and logs what was offered and what the person changed", async () => {
-    const { calls } = project([{ data: { ok: true, fields: { ...body.receipt, currency: "UAH", amount: 2251, merchant: "SAMPLE Bistr0" } } }]);
+    const { calls } = project([{ id: 12, data: { ok: true, fields: { ...body.receipt, currency: "UAH", amount: 2251, merchant: "SAMPLE Bistr0" } } }]);
     runMatch.mockResolvedValue({ ok: true, options: [option("SigA", "text A"), option("SigB", "text B")], suggested: "SigA" });
     expect((await post(own)).status).toBe(200);
     await settleLater();
@@ -227,6 +256,8 @@ describe("POST /api/match: what is kept and logged", () => {
 
     const read = calls.find((c) => c.method === "GET")!;
     expect(read.url.searchParams.get("receipt_sha256")).toBe(`eq.${"ab".repeat(32)}`);
+    // This phone's own reading only (S8).
+    expect(read.url.searchParams.get("device_hash")).toBe(`eq.${clientHashes({ device: "device-1", ip: null }).device}`);
     const logged = calls.find((c) => c.method === "POST" && c.path === "/rest/v1/costsnap_audit")!.json;
     expect(logged).toMatchObject({
       kind: "match",
@@ -235,6 +266,7 @@ describe("POST /api/match: what is kept and logged", () => {
       data: {
         fields: { ...body.receipt, currency: "UAH" },
         edited: { amount: { before: 2251, after: 2215 }, merchant: { before: "SAMPLE Bistr0", after: "SAMPLE Bistro" } },
+        readId: 12,
         sample: false,
         demo: false,
         paymentSignature: null,
@@ -255,7 +287,31 @@ describe("POST /api/match: what is kept and logged", () => {
     await settleLater();
     expect(calls.some((c) => c.path === "/rest/v1/costsnap_prepared")).toBe(false);
     const logged = calls.find((c) => c.method === "POST" && c.path === "/rest/v1/costsnap_audit")!.json;
-    expect(logged).toMatchObject({ kind: "match", data: { edited: null, options: [], suggested: null, errorKind: "no_payments" } });
+    expect(logged).toMatchObject({ kind: "match", data: { edited: null, readId: null, options: [], suggested: null, errorKind: "no_payments" } });
+  });
+
+  it("compares the fields with this phone's own reading, never another phone's reading of the same file (S8)", async () => {
+    const db = new FakeTables();
+    const { calls } = fakeSupabase(db.handle);
+    const hashOf = (device: string) => clientHashes(clientKey(new Headers({ "x-costsnap-device": device }))).device;
+    const read = (id: number, device: string, fields: object, at: string) =>
+      db.put("costsnap_audit", { id, kind: "read", receipt_sha256: "ab".repeat(32), device_hash: hashOf(device), network_hash: null, data: { ok: true, fields }, at });
+    const asRead = { ...body.receipt, currency: "UAH" };
+    read(101, "phone-a", asRead, "2026-12-14T10:00:00Z");
+    // Another phone read the same bytes later, with its own time zone.
+    read(102, "phone-b", { ...asRead, timeZone: "Europe/Berlin" }, "2026-12-14T10:05:00Z");
+    const ownId = 101;
+    runMatch.mockResolvedValue({ ok: true, options: [], suggested: null });
+
+    expect((await post(own, { "x-costsnap-device": "phone-a" })).status).toBe(200);
+    await settleLater();
+    const logged = () => calls.filter((c) => c.method === "POST" && c.path === "/rest/v1/costsnap_audit").map((c) => (c.json as { data: Record<string, unknown> }).data);
+    expect(logged()[0]).toMatchObject({ edited: {}, readId: ownId });
+
+    // A phone that never read the file has nothing to compare with.
+    expect((await post(own, { "x-costsnap-device": "phone-c" })).status).toBe(200);
+    await settleLater();
+    expect(logged()[1]).toMatchObject({ edited: null, readId: null });
   });
 
   it("passes a pasted transaction signature on, and refuses one that cannot be a signature", async () => {

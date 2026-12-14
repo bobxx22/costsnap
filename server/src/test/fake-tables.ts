@@ -1,24 +1,38 @@
 /**
  * For tests: a small in-memory stand-in for the Supabase project, answering the calls this server makes the way
- * PostgREST and storage do: tables with eq / is / in / gte / lt filters, order, limit, counts, inserts, upserts,
- * updates and deletes (with or without the rows back); the Telegram code function; and storage objects (read, write,
- * sign, list, delete). Use it as the handler of fakeSupabase. Every row and file is made up by the test.
+ * PostgREST and storage do: tables with eq / is / in / gte / lt filters, order (by several columns), limit, offset,
+ * counts, inserts, upserts, updates and deletes (with or without the rows back); the Telegram code function and the
+ * two purge functions; and storage objects (read, write, sign, list, delete; a write without x-upsert never replaces
+ * an object). Use it as the handler of fakeSupabase. Every row and file is made up by the test.
  */
 
 import { json, storageMissing, type FakeAnswer, type FakeCall } from "./fake-supabase";
 
 export type Row = Record<string, unknown>;
 
-/** Primary keys, for upserts and duplicate inserts. */
+/** Primary keys (columns joined by commas), for upserts and duplicate inserts. */
 const KEYS: Record<string, string> = {
   costsnap_proofs: "signature",
   costsnap_receipt_files: "sha256",
+  costsnap_receipt_holders: "sha256,wallet",
+  costsnap_staging: "path",
   costsnap_telegram_links: "wallet",
   costsnap_telegram_codes: "code",
   costsnap_identity: "wallet",
   costsnap_prepared: "text_sha256",
   costsnap_sign_in_nonces: "nonce",
 };
+
+/** Columns a row gets by default when inserted, as the schema's defaults. */
+const DEFAULTS: Record<string, (now: string) => Row> = {
+  costsnap_receipt_files: (now) => ({ stored_at: now }),
+  costsnap_receipt_holders: (now) => ({ verified_at: now }),
+  costsnap_staging: (now) => ({ created_at: now }),
+  costsnap_proofs: (now) => ({ written_at: now }),
+};
+
+const sameKey = (key: string[], a: Row, b: Row) => key.every((col) => a[col] === b[col]);
+const DAY_MS = 86_400_000;
 
 interface StoredObject {
   bytes: Uint8Array;
@@ -69,9 +83,17 @@ export class FakeTables {
         let result = [...matching];
         const order = params.get("order");
         if (order) {
-          const [col, dir] = order.split(".") as [string, string | undefined];
-          result.sort((a, b) => compare(a[col], b[col]) * (dir === "desc" ? -1 : 1));
+          const keys = order.split(",").map((part) => part.split(".") as [string, string | undefined]);
+          result.sort((a, b) => {
+            for (const [col, dir] of keys) {
+              const c = compare(a[col], b[col]) * (dir === "desc" ? -1 : 1);
+              if (c !== 0) return c;
+            }
+            return 0;
+          });
         }
+        const offset = Number(params.get("offset") ?? 0);
+        if (offset > 0) result = result.slice(offset);
         const limit = params.get("limit");
         if (limit) result = result.slice(0, Number(limit));
         const range = call.headers.get("range");
@@ -86,10 +108,10 @@ export class FakeTables {
       }
       case "POST": {
         const body = (Array.isArray(call.json) ? call.json : [call.json]) as Row[];
-        const key = params.get("on_conflict") ?? KEYS[name];
+        const key = (params.get("on_conflict") ?? KEYS[name])?.split(",");
         const written: Row[] = [];
         for (const incoming of body) {
-          const existing = key ? rows.find((r) => r[key] === incoming[key]) : undefined;
+          const existing = key ? rows.find((r) => sameKey(key, r, incoming)) : undefined;
           if (existing) {
             if (prefer.includes("resolution=merge-duplicates")) {
               Object.assign(existing, incoming);
@@ -99,7 +121,8 @@ export class FakeTables {
             }
             continue;
           }
-          const row = { id: this.nextId++, at: new Date().toISOString(), ...incoming };
+          const now = new Date().toISOString();
+          const row = { id: this.nextId++, at: now, ...DEFAULTS[name]?.(now), ...incoming };
           rows.push(row);
           written.push(row);
         }
@@ -126,7 +149,55 @@ export class FakeTables {
       code.used_at = new Date().toISOString();
       return json(code.wallet);
     }
+    if (fn === "costsnap_take_limit") return json(this.takeLimit(args));
+    // The purge functions of schema.sql: rows older than their ages go; the answer is how many.
+    if (fn === "costsnap_purge_old_events") {
+      return json(this.dropOlder("costsnap_limit_events", "at", 30 * DAY_MS) + this.dropOlder("costsnap_spend", "at", 30 * DAY_MS));
+    }
+    if (fn === "costsnap_purge_part2") {
+      return json(
+        this.dropOlder("costsnap_telegram_codes", "created_at", DAY_MS) +
+          this.dropOlder("costsnap_sign_in_nonces", "used_at", DAY_MS) +
+          this.dropOlder("costsnap_prepared", "created_at", 30 * DAY_MS) +
+          this.dropOlder("costsnap_audit", "at", 5 * 365 * DAY_MS),
+      );
+    }
     return undefined;
+  }
+
+  /** costsnap_take_limit as schema.sql has it: the first rule reached, or the request counted in costsnap_limit_events. */
+  private takeLimit(args: Row): Row {
+    const events = this.rows("costsnap_limit_events");
+    const subject: Record<string, unknown> = { device: args.p_device, network: args.p_network, wallet: args.p_wallet };
+    const rules = (args.p_rules as Array<{ scope: string; max: number; window_s?: number; utc_day?: boolean }>) ?? [];
+    for (const [i, rule] of rules.entries()) {
+      if (rule.scope !== "total" && (subject[rule.scope] === null || subject[rule.scope] === undefined)) continue;
+      const now = Date.now();
+      const since = rule.utc_day ? now - (now % DAY_MS) : now - (rule.window_s ?? 0) * 1000;
+      const count = events.filter(
+        (e) =>
+          e.kind === args.p_kind &&
+          Date.parse(String(e.at)) >= since &&
+          (rule.scope === "total" || e[`${rule.scope}_hash`] === subject[rule.scope]),
+      ).length;
+      if (count >= rule.max) return { allowed: false, rule: i };
+    }
+    events.push({
+      id: this.nextId++,
+      kind: args.p_kind,
+      device_hash: args.p_device,
+      network_hash: args.p_network,
+      wallet_hash: args.p_wallet,
+      at: new Date().toISOString(),
+    });
+    return { allowed: true };
+  }
+
+  private dropOlder(table: string, column: string, ageMs: number): number {
+    const rows = this.rows(table);
+    const kept = rows.filter((r) => !(Date.parse(String(r[column])) < Date.now() - ageMs));
+    this.tables[table] = kept;
+    return rows.length - kept.length;
   }
 
   private storage(call: FakeCall): FakeAnswer {
@@ -166,6 +237,10 @@ export class FakeTables {
     }
     if (call.method === "POST" && (m = /^object\/([^/]+)\/(.+)$/.exec(rest))) {
       const key = `${decodeURIComponent(m[1]!)}/${decode(m[2]!)}`;
+      // As storage answers a write to a path that is taken, without x-upsert.
+      if (this.objects.has(key) && call.headers.get("x-upsert") !== "true") {
+        return json({ statusCode: "409", error: "Duplicate", message: "The resource already exists", code: "KeyAlreadyExists" }, 400);
+      }
       this.objects.set(key, { bytes: call.bytes ?? new Uint8Array(0), type: call.headers.get("content-type") ?? "", createdAt: new Date().toISOString() });
       return json({ Key: key });
     }
@@ -181,10 +256,20 @@ export class FakeTables {
   }
 }
 
+/** A column, or the text of a JSON field such as "data->>ok" as PostgREST reads it. */
+function valueOf(row: Row, col: string): unknown {
+  if (!col.includes("->>")) return row[col];
+  const [base, field] = col.split("->>") as [string, string];
+  const object = row[base];
+  const value = typeof object === "object" && object !== null ? (object as Row)[field] : undefined;
+  if (value === undefined || value === null) return null;
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
 function matches(row: Row, params: URLSearchParams): boolean {
   for (const [col, filter] of params) {
     if (["select", "order", "limit", "offset", "on_conflict", "columns"].includes(col)) continue;
-    const value = row[col];
+    const value = valueOf(row, col);
     const [op, ...restParts] = filter.split(".");
     const arg = restParts.join(".");
     switch (op) {

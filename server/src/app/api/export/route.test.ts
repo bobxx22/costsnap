@@ -13,7 +13,9 @@ const SECRET = "made-up-sponsor-secret";
 const HASH = "4d".repeat(32);
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 3, 1, 4, 1, 5]);
 let walletNo = 0;
-const newWallet = () => `Exp${"1".repeat(39)}${String.fromCharCode(65 + walletNo++)}`;
+/** Base58 letters only (no I, O or l), so each wallet is a valid address. */
+const LAST = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const newWallet = () => `Exp${"1".repeat(39)}${LAST[walletNo++]}`;
 
 function post(wallet: string | null, deliver: unknown) {
   return POST(
@@ -36,6 +38,7 @@ let calls: FakeCall[];
 function withProofs(wallet: string) {
   db.put("costsnap_proofs", proofRowOf(signatureOf(1), { signer: wallet, receiptHash: HASH, merchant: "Bakery" }), proofRowOf(signatureOf(2), { signer: wallet, sample: true }))
     .put("costsnap_receipt_files", { sha256: HASH, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: wallet, stored_at: "2026-12-12T10:04:00Z" })
+    .put("costsnap_receipt_holders", { sha256: HASH, wallet, verified_at: "2026-12-12T10:04:00Z" })
     .putObject("costsnap-receipts", HASH, JPEG, "image/jpeg");
 }
 
@@ -100,6 +103,33 @@ describe("POST /api/export", () => {
     // Sent straight from memory: nothing stored.
     expect([...db.objects.keys()].some((key) => key.startsWith("costsnap-exports/"))).toBe(false);
     expect(exportRows()).toEqual([expect.objectContaining({ wallet, data: expect.objectContaining({ deliver: "telegram", via: "app", count: 2, files: 1, sentAs: "document" }) })]);
+  });
+
+  it("makes one export of a wallet at a time, without counting the one refused (S6)", async () => {
+    const wallet = newWallet();
+    withProofs(wallet);
+    const [a, b] = await Promise.all([post(wallet, "download"), post(wallet, "download")]);
+    expect([a.status, b.status].sort()).toEqual([200, 429]);
+    const refused = a.status === 429 ? a : b;
+    expect((await refused.json()).error).toEqual({ kind: "limit", message: "An export is being made right now. Try again in a minute.", retryable: true });
+    expect(exportRows()).toHaveLength(1);
+    // Released once done: the next one is made.
+    expect((await post(wallet, "download")).status).toBe(200);
+  });
+
+  it("keeps the wallet's place while its export goes to Telegram after the answer, and frees it after a failure too (S6)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const wallet = newWallet();
+    withProofs(wallet);
+    db.put("costsnap_telegram_links", { wallet, chat_id: 8082, username: null, auto_send: true, linked_at: "2026-12-12T09:00:00Z" });
+    expect((await post(wallet, "telegram")).status).toBe(200);
+    expect((await post(wallet, "download")).status).toBe(429);
+    await settleLater();
+    expect(telegram.of("sendDocument")).toHaveLength(1);
+    db.down.add("costsnap_proofs");
+    expect((await post(wallet, "download")).status).toBe(503);
+    db.down.clear();
+    expect((await post(wallet, "download")).status).toBe(200);
   });
 
   it("needs a linked chat and the bot for Telegram", async () => {

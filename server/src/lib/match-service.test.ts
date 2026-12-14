@@ -582,6 +582,14 @@ describe("a payment named by its transaction signature", () => {
     expect(refused).toEqual({ ok: false, error: expect.objectContaining({ message: expect.stringContaining("sample's public payer") }) });
   });
 
+  it("never looks up a pasted transaction for the sample, whose own payment is fixed (S3)", async () => {
+    const { deps, reads, queries } = lookup(usdcPayment(SAMPLE.payer, 50));
+    const res = await runMatch({ wallet: WALLET, receipt: receipt(), receiptHash: HASH, sample: true, paymentSignature: SIG }, deps, NOW);
+    expect(res).toEqual({ ok: false, error: expect.objectContaining({ kind: "unknown", retryable: false, message: expect.stringContaining("own receipts only") }) });
+    expect(reads).toHaveLength(0);
+    expect(queries).toHaveLength(0);
+  });
+
   it("refuses a currency without a price before reading the transaction", async () => {
     const { deps, reads } = lookup(usdcPayment(WALLET, 50));
     const res = await runMatch({ wallet: WALLET, receipt: receipt({ currency: "XYZ" }), receiptHash: HASH, paymentSignature: SIG }, deps, NOW);

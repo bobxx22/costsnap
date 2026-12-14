@@ -141,12 +141,15 @@ describe("listing proofs", () => {
         return json([row(), row({ signature: "ProofSig222", receipt_sha256: SAMPLE.receiptHash, valuation: null, fields: null })]);
       }
       if (call.path === "/rest/v1/costsnap_receipt_files") return json([]);
+      if (call.path === "/rest/v1/costsnap_receipt_holders") return json([]);
       return undefined;
     });
     const proofs = await proofsOf(supabaseConfig()!, WALLET);
     expect(Object.fromEntries(calls[0]!.url.searchParams)).toMatchObject({ signer: `eq.${WALLET}`, order: "written_at.desc", limit: String(MAX_PROOFS) });
-    // Only real receipt hashes are looked up: the sample file is part of the server.
-    expect(calls[1]!.url.searchParams.get("sha256")).toBe(`in.(${HASH})`);
+    // Only real receipt hashes are looked up, and only as held by this wallet: the sample file is part of the server.
+    const holders = calls.find((c) => c.path === "/rest/v1/costsnap_receipt_holders")!;
+    expect(Object.fromEntries(holders.url.searchParams)).toMatchObject({ wallet: `eq.${WALLET}`, sha256: `in.(${HASH})` });
+    expect(calls.find((c) => c.path === "/rest/v1/costsnap_receipt_files")!.url.searchParams.get("sha256")).toBe(`in.(${HASH})`);
     expect(proofs[0]).toEqual({
       id: "ProofSig111",
       signature: "ProofSig111",

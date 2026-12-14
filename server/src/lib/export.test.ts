@@ -8,13 +8,16 @@ import {
   csvCell,
   csvText,
   CSV_COLUMNS,
+  EXPORTS_AT_ONCE,
   EXPORTS_BUCKET,
   exportFileName,
   exportLogged,
   MAX_EXPORT_FILE_BYTES,
   receiptPath,
+  removeExpiredExports,
   removeOldExports,
   slug,
+  startExport,
   storeExport,
   sweepExports,
   takeExport,
@@ -100,6 +103,11 @@ describe("the archive", () => {
         { sha256: H1, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: WALLET, stored_at: "2026-12-12T10:04:00Z" },
         { sha256: H2, bytes: PDF.length, content_type: "application/pdf", first_wallet: WALLET, stored_at: "2026-12-13T10:04:00Z" },
       )
+      .put(
+        "costsnap_receipt_holders",
+        { sha256: H1, wallet: WALLET, verified_at: "2026-12-12T10:04:00Z" },
+        { sha256: H2, wallet: WALLET, verified_at: "2026-12-13T10:04:00Z" },
+      )
       .putObject("costsnap-receipts", H1, JPEG, "image/jpeg")
       .putObject("costsnap-receipts", H2, PDF, "application/pdf");
     fakeSupabase(db.handle);
@@ -173,20 +181,33 @@ describe("the archive", () => {
     expect(proofs[2]).toMatchObject({ fileStored: false, file: null });
 
     const readme = strFromU8(files["README.txt"]!);
+    expect(readme).toContain("One archive takes at most 60 MiB of receipt files");
     expect(readme).toContain(`Wallet: ${WALLET}`);
     expect(readme).toContain("Proofs: 4");
     expect(readme).toContain("Drop the proof's receipt file on that page");
     expect(readme).toContain("https://proofs.example/sample-receipt.png");
   });
 
-  it("leaves files out past the size limit and says so", async () => {
+  it("leaves files out past 60 MiB and says so", async () => {
+    expect(MAX_EXPORT_FILE_BYTES).toBe(60 * 1024 * 1024);
     const db = project();
     db.rows("costsnap_receipt_files")[0]!.bytes = MAX_EXPORT_FILE_BYTES + 1;
     const built = await buildExport(supabaseConfig()!, WALLET);
     expect(built).toMatchObject({ count: 4, files: 1, leftOut: 1 });
     const files = unzipSync(built.zip);
     expect(Object.keys(files).filter((f) => f.startsWith("receipts/"))).toEqual(["receipts/2026-12-12_cafe-lisboa_2b2b2b2b.pdf"]);
-    expect(strFromU8(files["README.txt"]!)).toMatch(/1 receipt file is not in this archive/);
+    expect(strFromU8(files["README.txt"]!)).toMatch(/1 receipt file is not in this archive, to keep it within 60 MiB of files/);
+  });
+
+  it("carries only files the wallet uploaded itself, never one its proof merely names (S1)", async () => {
+    project();
+    // OTHER_WALLET's proof names H1, which WALLET holds: OTHER_WALLET's archive lists it without the file.
+    const built = await buildExport(supabaseConfig()!, OTHER_WALLET);
+    expect(built).toMatchObject({ count: 1, files: 0, leftOut: 0 });
+    const files = unzipSync(built.zip);
+    expect(Object.keys(files).some((f) => f.startsWith("receipts/"))).toBe(false);
+    expect(Buffer.from(built.zip).includes(Buffer.from(JPEG))).toBe(false);
+    expect(JSON.parse(strFromU8(files["proofs.json"]!))[0]).toMatchObject({ fileStored: false, file: null });
   });
 
   it("builds an archive for a wallet without proofs", async () => {
@@ -246,6 +267,26 @@ describe("10 exports a day", () => {
   });
 });
 
+describe("one export at a time", () => {
+  it("lets a wallet build one export at a time, and an instance two", () => {
+    const releaseA = startExport("WalletA111111111111111111111111111111111111")!;
+    expect(releaseA).toBeTypeOf("function");
+    expect(startExport("WalletA111111111111111111111111111111111111")).toBeNull();
+    const releaseB = startExport("WalletB111111111111111111111111111111111111")!;
+    expect(EXPORTS_AT_ONCE).toBe(2);
+    expect(startExport("WalletC111111111111111111111111111111111111")).toBeNull();
+    releaseA();
+    // A second release changes nothing.
+    releaseA();
+    const releaseC = startExport("WalletC111111111111111111111111111111111111")!;
+    expect(releaseC).toBeTypeOf("function");
+    expect(startExport("WalletD111111111111111111111111111111111111")).toBeNull();
+    releaseB();
+    releaseC();
+    expect(startExport("WalletA111111111111111111111111111111111111")).toBeTypeOf("function");
+  });
+});
+
 describe("stored exports", () => {
   it("are stored under the wallet with a link valid an hour that downloads under the file name", async () => {
     const db = new FakeTables();
@@ -278,5 +319,17 @@ describe("stored exports", () => {
     db.putObject(EXPORTS_BUCKET, `${OTHER_WALLET}/e.zip`, new Uint8Array([1]), "application/zip", old);
     expect(await sweepExports(supabaseConfig()!, now + 60_000)).toBe(0);
     expect(await sweepExports(supabaseConfig()!, now + 11 * 60_000)).toBe(1);
+  });
+
+  it("older than an hour are deleted in every wallet's folder by the daily clean-up", async () => {
+    const db = new FakeTables();
+    fakeSupabase(db.handle);
+    const now = Date.now();
+    const old = new Date(now - 61 * 60_000).toISOString();
+    const wallets = Array.from({ length: 150 }, (_, i) => `Exp${String(i).padStart(3, "0").replace(/0/g, "z")}${"1".repeat(37)}`);
+    for (const wallet of wallets) db.putObject(EXPORTS_BUCKET, `${wallet}/old.zip`, new Uint8Array([1]), "application/zip", old);
+    db.putObject(EXPORTS_BUCKET, `${WALLET}/fresh.zip`, new Uint8Array([1]), "application/zip", new Date(now).toISOString());
+    expect(await removeExpiredExports(supabaseConfig()!, now)).toBe(150);
+    expect([...db.objects.keys()]).toEqual([`${EXPORTS_BUCKET}/${WALLET}/fresh.zip`]);
   });
 });

@@ -180,6 +180,15 @@ copies a local env file into the linked Vercel project without printing any valu
   that proof back instead of a second one. The API refuses requests from other sites' pages and anything not sent as
   JSON.
 
+## What is next
+
+- **Exchange receipts**: most people sell crypto for money first (P2P or on an exchange) and pay by card. Next is a
+  proof that ties the exchange receipt to the Solana payment (showing the rate actually received against the market),
+  and lets several purchase receipts point to that one exchange.
+- **Live identity checks**: the Didit integration runs in Didit's test mode; live checks need a funded Didit account.
+- **Device attestation**: the Seeker badge proves who owns the wallet, not which phone signs; Play Integrity could add
+  the phone itself.
+
 ## What was built when
 
 - The first commit is the untouched official template (`npx solana-mobile@latest create`, `expo-kit-minimal`).

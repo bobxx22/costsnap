@@ -47,7 +47,10 @@ export interface SigningWallet {
 
 export interface FlowContextValue {
   state: FlowState
-  /** Starts from a photo or a picked file: keeps and hashes it. Throws when the file cannot be read. */
+  /**
+   * Starts from a photo or a picked file: keeps and hashes it. Throws when the file cannot be read, and then leaves
+   * the receipt in hand as it was (its reading and its signing go on).
+   */
   beginWithFile: (uri: string, mime: string, source: Extract<Source, 'camera' | 'file'>) => Promise<void>
   beginSample: () => Promise<void>
   beginManual: () => void
@@ -72,7 +75,8 @@ export interface FlowContextValue {
   prepareUpload: () => void
   /**
    * Signs the selected option in the wallet and writes the proof. Resolves the stored proof or null. One signing at a
-   * time; one whose result was left before the wallet was asked stops there, quietly.
+   * time; one whose result was left before the wallet was asked stops there, quietly, and does not hold up the
+   * signing of the result in front.
    */
   sign: (wallet: SigningWallet) => Promise<Proof | null>
   /** The result screen lost focus or closed: a signing that has not reached the wallet yet stops. */
@@ -106,6 +110,13 @@ interface UploadRun {
   outcome: UploadOutcome | null
 }
 
+/** The signing under way: the run it belongs to, and whether it has passed its check of that run. */
+interface SigningHold {
+  run: number
+  /** Past the check after the upload: from there it asks the wallet (or says why not), whatever the screens do. */
+  committed: boolean
+}
+
 /** The bundled sample file is part of the server: nothing to upload, and the server counts it as held. */
 const SAMPLE_HELD: UploadOutcome = { ok: true, confirmed: true }
 
@@ -122,8 +133,10 @@ export function FlowProvider({ children }: PropsWithChildren) {
   // The same for signing: another payment, another receipt, a new search or leaving the result makes a signing's
   // number stale, and a stale signing never asks the wallet.
   const signRun = useRef(0)
-  // A signing is under way. Not read from the state: a new selection resets what the screens show, not the signing.
-  const signing = useRef(false)
+  // The signing under way. Not read from the state: a new selection resets what the screens show, not the signing.
+  // It belongs to its run: once that run is stale, a signing that has not reached the wallet is bound to stop at its
+  // check, so it does not hold up the signing of the result in front; one that reached the wallet is waited out.
+  const signing = useRef<SigningHold | null>(null)
   // The payment the person confirmed on the match screen: only its result starts the upload on arrival.
   const confirmed = useRef<string | null>(null)
   const written = useRef<KeptProof | null>(null)
@@ -142,22 +155,23 @@ export function FlowProvider({ children }: PropsWithChildren) {
 
   const beginWithFile = useCallback(
     async (uri: string, mime: string, source: 'camera' | 'file') => {
+      const file = await keepReceipt(uri, mime)
+      // Only a receipt that was kept replaces the one in hand: a file that cannot be read stops no reading or signing.
       readRun.current++
       newSelection()
-      const file = await keepReceipt(uri, mime)
       dispatch({ type: 'begin', source, file, fields: null })
     },
     [newSelection],
   )
 
   const beginSample = useCallback(async () => {
-    readRun.current++
-    newSelection()
     // The exact bytes of the sample receipt, so its hash is the same on every phone and on the proof page.
     const temp = new File(Paths.cache, 'sample-receipt.png')
     if (!temp.exists) temp.create()
     await temp.write(toUint8Array(SAMPLE_RECEIPT_PNG_BASE64))
     const file = await keepReceipt(temp.uri, 'image/png')
+    readRun.current++
+    newSelection()
     dispatch({ type: 'begin', source: 'sample', file, fields: SAMPLE_FIELDS })
   }, [newSelection])
 
@@ -319,11 +333,13 @@ export function FlowProvider({ children }: PropsWithChildren) {
 
   const sign = useCallback(
     async (wallet: SigningWallet): Promise<Proof | null> => {
-      if (signing.current) return null
-      signing.current = true
+      const holder = signing.current
+      if (holder && (holder.committed || holder.run === signRun.current)) return null
+      const mine: SigningHold = { run: signRun.current, committed: false }
+      signing.current = mine
       try {
         // Everything the proof is about is taken now: the screens may move on while the wallet and Solana answer.
-        const run = signRun.current
+        const { run } = mine
         const current = ref.current
         const receipt = receiptNow()
         const option = selectedOption(current)
@@ -355,8 +371,15 @@ export function FlowProvider({ children }: PropsWithChildren) {
         }
         const uploaded = await upload(option, receipt)
         // Left while the file was on its way (another payment, another receipt, the result closed): the wallet is not
-        // asked for this proof, and the screens show something else now, so nothing is said either.
-        if (run !== signRun.current || ref.current.selected !== payment) return null
+        // asked for this proof, and the screens show something else now, so nothing is said either. Should a screen
+        // still show this signing's upload, with no newer signing under way, its Sign button comes back.
+        if (run !== signRun.current || ref.current.selected !== payment) {
+          if (signing.current === mine && ref.current.signing === 'uploading') {
+            dispatch({ type: 'signing', state: 'idle' })
+          }
+          return null
+        }
+        mine.committed = true
         if (!uploaded.ok) {
           dispatch({ type: 'signing', state: 'error', error: uploaded.error })
           return null
@@ -417,7 +440,8 @@ export function FlowProvider({ children }: PropsWithChildren) {
         dispatch({ type: 'signing', state: 'idle' })
         return proof
       } finally {
-        signing.current = false
+        // A newer signing may have taken over while this one waited for the upload: the guard is its own then.
+        if (signing.current === mine) signing.current = null
       }
     },
     [upload, receiptNow],

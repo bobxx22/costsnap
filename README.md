@@ -1,5 +1,7 @@
 # CostSnap
 
+[![CI](https://github.com/bobxx22/costsnap/actions/workflows/ci.yml/badge.svg)](https://github.com/bobxx22/costsnap/actions/workflows/ci.yml)
+
 **Snap the receipt. Lock the rate. Prove the spend.**
 
 You paid for the team dinner, the hotel or the hardware in USDC or SOL, and now you have to report what it cost in the

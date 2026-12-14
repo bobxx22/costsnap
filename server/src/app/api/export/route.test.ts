@@ -38,7 +38,7 @@ let calls: FakeCall[];
 function withProofs(wallet: string) {
   db.put("costsnap_proofs", proofRowOf(signatureOf(1), { signer: wallet, receiptHash: HASH, merchant: "Bakery" }), proofRowOf(signatureOf(2), { signer: wallet, sample: true }))
     .put("costsnap_receipt_files", { sha256: HASH, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: wallet, stored_at: "2026-12-12T10:04:00Z" })
-    .put("costsnap_receipt_holders", { sha256: HASH, wallet, verified_at: "2026-12-12T10:04:00Z" })
+    .put("costsnap_receipt_holders", { sha256: HASH, wallet, verified_at: "2026-12-12T10:04:00Z", confirmed: true })
     .putObject("costsnap-receipts", HASH, JPEG, "image/jpeg");
 }
 
@@ -77,6 +77,17 @@ describe("POST /api/export", () => {
     expect(Object.keys(unzipSync(stored![1].bytes)).sort()).toEqual(["README.txt", "proofs.csv", "proofs.json", "receipts/2026-12-12_bakery_4d4d4d4d.jpg"]);
     // Logged before the answer, with the numbers and no file.
     expect(exportRows()).toEqual([expect.objectContaining({ wallet, data: { deliver: "download", count: 2, files: 1, leftOut: 0, bytes: stored![1].bytes.length } })]);
+  });
+
+  it("stores nothing for a wallet without proofs, and says there are none (E5)", async () => {
+    const wallet = newWallet();
+    const res = await post(wallet, "download");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, count: 0, url: null, expiresAt: null });
+    expect([...db.objects.keys()].some((key) => key.startsWith("costsnap-exports/"))).toBe(false);
+    expect(calls.some((c) => c.method === "POST" && c.path.startsWith("/storage/v1/object/costsnap-exports"))).toBe(false);
+    // Still counted, like every export.
+    expect(exportRows()).toEqual([expect.objectContaining({ wallet, data: { deliver: "download", count: 0, files: 0, leftOut: 0, stored: false } })]);
   });
 
   it("allows 10 exports a day per wallet", async () => {

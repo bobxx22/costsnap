@@ -105,8 +105,8 @@ describe("the archive", () => {
       )
       .put(
         "costsnap_receipt_holders",
-        { sha256: H1, wallet: WALLET, verified_at: "2026-12-12T10:04:00Z" },
-        { sha256: H2, wallet: WALLET, verified_at: "2026-12-13T10:04:00Z" },
+        { sha256: H1, wallet: WALLET, verified_at: "2026-12-12T10:04:00Z", confirmed: true },
+        { sha256: H2, wallet: WALLET, verified_at: "2026-12-13T10:04:00Z", confirmed: true },
       )
       .putObject("costsnap-receipts", H1, JPEG, "image/jpeg")
       .putObject("costsnap-receipts", H2, PDF, "application/pdf");
@@ -208,6 +208,18 @@ describe("the archive", () => {
     expect(Object.keys(files).some((f) => f.startsWith("receipts/"))).toBe(false);
     expect(Buffer.from(built.zip).includes(Buffer.from(JPEG))).toBe(false);
     expect(JSON.parse(strFromU8(files["proofs.json"]!))[0]).toMatchObject({ fileStored: false, file: null });
+  });
+
+  it("leaves out a file uploaded for the wallet that the wallet has not confirmed with its signature (E4)", async () => {
+    const db = project();
+    db.rows("costsnap_receipt_holders").find((r) => r.sha256 === H2)!.confirmed = false;
+    const built = await buildExport(supabaseConfig()!, WALLET);
+    expect(built).toMatchObject({ count: 4, files: 1, leftOut: 0 });
+    expect(Buffer.from(built.zip).includes(Buffer.from(PDF))).toBe(false);
+    const json = JSON.parse(strFromU8(unzipSync(built.zip)["proofs.json"]!)) as Array<{ receiptHash: string; fileStored: boolean }>;
+    expect(json.find((p) => p.receiptHash === H2)).toMatchObject({ fileStored: false });
+    // The sample's file is public, not kept: never marked as held (R4).
+    expect(json.find((p) => p.receiptHash === SAMPLE.receiptHash)).toMatchObject({ fileStored: false });
   });
 
   it("builds an archive for a wallet without proofs", async () => {
@@ -331,5 +343,24 @@ describe("stored exports", () => {
     db.putObject(EXPORTS_BUCKET, `${WALLET}/fresh.zip`, new Uint8Array([1]), "application/zip", new Date(now).toISOString());
     expect(await removeExpiredExports(supabaseConfig()!, now)).toBe(150);
     expect([...db.objects.keys()]).toEqual([`${EXPORTS_BUCKET}/${WALLET}/fresh.zip`]);
+  });
+
+  it("starts no folder once the clean-up's deadline has passed, so the rest waits for the next run (E5)", async () => {
+    const db = new FakeTables();
+    const now = Date.now();
+    const old = new Date(now - 61 * 60_000).toISOString();
+    const base58 = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    const wallets = Array.from({ length: 10 }, (_, i) => `Exp${"1".repeat(39)}${base58[i]}`);
+    for (const wallet of wallets) db.putObject(EXPORTS_BUCKET, `${wallet}/old.zip`, new Uint8Array([1]), "application/zip", old);
+    // Each storage call takes a made-up 50 ms of the run's time.
+    let clock = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    fakeSupabase((call) => {
+      clock += 50;
+      return db.handle(call);
+    });
+    // The list of folders, then a list and a delete per folder: past the deadline after two folders.
+    expect(await removeExpiredExports(supabaseConfig()!, now, { deadline: 1_000_000 + 240 })).toBe(2);
+    expect([...db.objects.keys()].filter((k) => k.endsWith("/old.zip"))).toHaveLength(8);
   });
 });

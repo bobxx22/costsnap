@@ -349,16 +349,15 @@ describe("shared counters in Supabase", () => {
     ]);
   });
 
-  it("counts upload links in the database: 3000 a day in all, 60 an hour per phone and per wallet, 120 per network", async () => {
+  it("counts upload checks and links in the database: 3000 a day in all, 60 an hour per phone, 120 per network, never per wallet", async () => {
     const fetchMock = supabase((name) => (name === "costsnap_take_limit" ? { allowed: true } : 0));
     const { takeLimit } = await limits();
-    expect(await takeLimit("upload", { device: "device-a", ip: "203.0.113.7", wallet: WALLET }, T0)).toEqual({ ok: true });
+    expect(await takeLimit("upload", { device: "device-a", ip: "203.0.113.7" }, T0)).toEqual({ ok: true });
     const args = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as Record<string, unknown>;
-    expect(args).toMatchObject({ p_kind: "upload" });
+    expect(args).toMatchObject({ p_kind: "upload", p_wallet: null });
     expect(args.p_rules).toEqual([
       { scope: "total", max: 3000, utc_day: true },
       { scope: "device", max: 60, window_s: 3600 },
-      { scope: "wallet", max: 60, window_s: 3600 },
       { scope: "network", max: 120, window_s: 3600 },
     ]);
   });

@@ -118,7 +118,8 @@ describe.skipIf(!TEST_URL || !TEST_KEY)("round 2 on a local stack", () => {
       try {
         await uploadBytes(cfg, RECEIPTS_BUCKET, hash, file, "text/plain");
         await rest(cfg, "insert", "costsnap_receipt_files", { body: { sha256: hash, bytes: file.length, content_type: "text/plain", first_wallet: wallet } });
-        await rest(cfg, "insert", "costsnap_receipt_holders", { body: { sha256: hash, wallet } });
+        // Confirmed: the wallet signed the proof (an unconfirmed holder is never served).
+        await rest(cfg, "insert", "costsnap_receipt_holders", { body: { sha256: hash, wallet, confirmed: true } });
         await recordProof(cfg, { signature, text, parsed: parseAttestationText(text)!, network: "mainnet" });
         await saveLink(cfg, wallet, chat, null);
 

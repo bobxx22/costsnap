@@ -107,6 +107,12 @@ export async function POST(req: Request) {
     try {
       const now = new Date();
       const built = await buildExport(cfg, wallet, now);
+      if (built.count === 0) {
+        // Nothing to export: nothing is stored (an empty archive would only fill the bucket). Still counted.
+        await auditNow(req, { kind: "export", wallet, data: { deliver, count: 0, files: 0, leftOut: 0, stored: false } });
+        exportLogged(wallet);
+        return success<OkData<ExportResponse>>({ count: 0, url: null, expiresAt: null });
+      }
       const stored = await storeExport(cfg, wallet, built.zip, now);
       // Written before the answer: the next export's count includes it.
       await auditNow(req, {

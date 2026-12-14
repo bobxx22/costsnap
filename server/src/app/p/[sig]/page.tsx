@@ -112,8 +112,8 @@ async function runChecks(sig: string): Promise<Checks> {
 /** What CostSnap itself keeps about a proof: the receipt file it holds, and the signer's identity check. */
 interface Kept {
   /**
-   * The receipt file CostSnap holds for the proof's signer (since that wallet's own upload of it was checked),
-   * "sample" for the bundled sample file, or null when it holds none for that wallet.
+   * The receipt file CostSnap holds for the proof's signer (since the upload of it for that wallet was checked; the
+   * wallet confirmed it), "sample" for the bundled sample file, or null when it holds none for that wallet.
    */
   file: { storedAt: string; contentType: string } | "sample" | null;
   /** The signing wallet's approved passport or ID check, if any. */
@@ -123,8 +123,12 @@ interface Kept {
 /** How long what CostSnap keeps is reused for a page: a file arrives once, an identity check may change. */
 const KEPT_TTL = MINUTE;
 
-/** Null without Supabase, or when it cannot be read: the page then says nothing about either. */
-async function keptFor(sig: string, receiptHash: string, signer: string, checkSigner: boolean): Promise<Kept | null> {
+/**
+ * Only for a proof CostSnap wrote whose signature checks out: a transaction anyone else paid for may name any wallet
+ * and file, and must not learn whether that wallet holds that file. Null without Supabase, or when it cannot be read:
+ * the page then says nothing about either.
+ */
+async function keptFor(sig: string, receiptHash: string, signer: string): Promise<Kept | null> {
   const cfg = supabaseConfig();
   if (!cfg) return null;
   try {
@@ -133,7 +137,7 @@ async function keptFor(sig: string, receiptHash: string, signer: string, checkSi
         receiptHash === SAMPLE.receiptHash
           ? ("sample" as const)
           : heldFile(cfg, receiptHash, signer).then((held) => (held ? { storedAt: held.verifiedAt, contentType: held.contentType } : null)),
-        checkSigner ? approvedIdentity(cfg, signer) : null,
+        approvedIdentity(cfg, signer),
       ]);
       return { file, identity };
     });
@@ -209,10 +213,10 @@ export default async function ProofPage({
   const payer = a.sample?.payer ?? a.signer;
   const fromCostSnap = writtenByCostSnap(proof);
   const sigOk = signatureOk(proof);
-  const kept = await keptFor(sig, a.receiptHash, a.signer, fromCostSnap && sigOk);
+  const kept = fromCostSnap && sigOk ? await keptFor(sig, a.receiptHash, a.signer) : null;
   const file = kept?.file ?? null;
   const viewHref = viewKey ? `/api/proof/view?sig=${encodeURIComponent(sig)}&k=${encodeURIComponent(viewKey)}` : null;
-  const identity = fromCostSnap && sigOk ? (kept?.identity ?? null) : null;
+  const identity = kept?.identity ?? null;
   const timeOk = payment?.blockTime ? Math.abs(Date.parse(payment.blockTime) - Date.parse(a.paid.time)) <= 1000 : false;
   const amountOk = payment?.amountOut !== null && payment?.amountOut !== undefined ? Math.abs(payment.amountOut - a.paid.amount) <= Math.max(1e-6, a.paid.amount * 1e-6) : false;
   const usesGeckoTerminal = /GeckoTerminal/i.test(a.rate.source);

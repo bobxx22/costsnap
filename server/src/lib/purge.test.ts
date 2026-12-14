@@ -5,7 +5,8 @@ import { FakeTables } from "@/test/fake-tables";
 import { proofRowOf, signatureOf } from "@/test/proofs";
 import { EXPORTS_BUCKET } from "./export";
 import { cronAuthorized, runPurge, STAGING_TTL_MS, UNUSED_FILE_TTL_MS } from "./purge";
-import { RECEIPTS_BUCKET, stagingPath } from "./receipt-store";
+import { ensureReceipt, RECEIPTS_BUCKET, stagingLink, stagingPath } from "./receipt-store";
+import { SAMPLE } from "./sample";
 import { supabaseConfig } from "./supabase";
 
 // Wallets, hashes, proofs and files are made up.
@@ -174,6 +175,99 @@ describe("the daily clean-up", () => {
     expect(warn).toHaveBeenCalledWith("Purge: staging failed (project.supabase.example: HTTP 400)");
 
     const late = await runPurge(cfg, now, { deadline: Date.now() - 1 });
-    expect(late).toMatchObject({ ok: false, failed: [], skipped: ["events", "part2", "staging", "exports", "retention", "unused"], counts: {} });
+    expect(late).toMatchObject({
+      ok: false,
+      failed: [],
+      skipped: ["events", "part2", "staging", "retention", "unused", "unchecked", "exports"],
+      counts: {},
+    });
+  });
+
+  it("deletes whatever was PUT through a link after its upload was checked, three hours after the latest link (E1)", async () => {
+    const { db, cfg } = project();
+    const good = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...Buffer.from("a checked receipt")]);
+    const hash = createHash("sha256").update(good).digest("hex");
+    const path = stagingPath(ALICE, hash);
+    await stagingLink(cfg, hash, ALICE);
+    db.putObject(RECEIPTS_BUCKET, path, good, "image/jpeg");
+    expect(await ensureReceipt(cfg, hash, ALICE)).toMatchObject({ stored: true, via: "verified" });
+    // The link works two hours and may be used again: 25 MiB of anything lands on the staging path.
+    db.putObject(RECEIPTS_BUCKET, path, new Uint8Array(1024).fill(0x41), "image/jpeg");
+    // Within three hours of the link it stays (the link may still be in use)...
+    expect((await runPurge(cfg, Date.now() + 2 * HOUR)).counts.staging).toBe(0);
+    expect(db.objects.has(`${RECEIPTS_BUCKET}/${path}`)).toBe(true);
+    // ...then the object and its row go.
+    const report = await runPurge(cfg, Date.now() + STAGING_TTL_MS + 60_000);
+    expect(report).toMatchObject({ failed: [], counts: { staging: 1 } });
+    expect(db.objects.has(`${RECEIPTS_BUCKET}/${path}`)).toBe(false);
+    expect(db.rows("costsnap_staging")).toEqual([]);
+    // The checked file itself is the unused step's business (7 days), not the staging step's.
+    expect(db.objects.has(`${RECEIPTS_BUCKET}/${hash}`)).toBe(true);
+  });
+
+  it("keeps the file of a proof that was sent but never filed: attest_sent, or attest_failed while unconfirmed (E3)", async () => {
+    const { db, cfg } = project();
+    const old = ago(UNUSED_FILE_TTL_MS + DAY);
+    const H = { sent: hashOf("sent"), unconfirmed: hashOf("unconfirmed"), refused: hashOf("refused") };
+    for (const hash of Object.values(H)) file(db, hash, old, [[ALICE, old]]);
+    db.put(
+      "costsnap_audit",
+      { id: 1, kind: "attest_sent", wallet: ALICE, receipt_sha256: H.sent, proof_signature: signatureOf(1), at: old, data: {} },
+      { id: 2, kind: "attest_failed", wallet: ALICE, receipt_sha256: H.unconfirmed, at: old, data: { reason: "unconfirmed" } },
+      // A proof Solana refused never landed: it names nothing.
+      { id: 3, kind: "attest_failed", wallet: ALICE, receipt_sha256: H.refused, at: old, data: { reason: "refused" } },
+    );
+    const report = await runPurge(cfg, now);
+    expect(report.counts).toMatchObject({ unusedHolders: 1, unusedFiles: 1 });
+    expect(objectNames(db, RECEIPTS_BUCKET)).toEqual([H.sent, H.unconfirmed].sort());
+    expect(db.rows("costsnap_receipt_holders").map((r) => r.sha256).sort()).toEqual([H.sent, H.unconfirmed].sort());
+  });
+
+  it("deletes objects under a final path that no file row names, three hours after they were written (E6)", async () => {
+    const { db, cfg } = project();
+    const H = { legacy: hashOf("legacy upload"), filed: hashOf("filed"), fresh: hashOf("fresh") };
+    // Written through a link from before staging paths, and never checked.
+    db.putObject(RECEIPTS_BUCKET, H.legacy, BYTES, "image/jpeg", ago(5 * HOUR));
+    // A checked file, with its row.
+    db.put("costsnap_receipt_files", { sha256: H.filed, bytes: BYTES.length, content_type: "image/jpeg", first_wallet: ALICE, stored_at: ago(HOUR) });
+    db.put("costsnap_receipt_holders", { sha256: H.filed, wallet: ALICE, verified_at: ago(HOUR) });
+    db.putObject(RECEIPTS_BUCKET, H.filed, BYTES, "image/jpeg", ago(5 * HOUR));
+    // A check stores the object before its row: a young object is left alone.
+    db.putObject(RECEIPTS_BUCKET, H.fresh, BYTES, "image/jpeg", ago(HOUR));
+    // Neither staging uploads nor anything not named by a SHA-256 is this step's.
+    db.putObject(RECEIPTS_BUCKET, stagingPath(BOB, H.legacy), BYTES, "image/jpeg", ago(5 * HOUR));
+    db.putObject(RECEIPTS_BUCKET, "notes.txt", BYTES, "text/plain", ago(5 * HOUR));
+    db.putObject(RECEIPTS_BUCKET, SAMPLE.receiptHash, BYTES, "image/png", ago(5 * HOUR));
+
+    const report = await runPurge(cfg, now);
+    expect(report).toMatchObject({ ok: true, counts: { unchecked: 1 } });
+    expect(objectNames(db, RECEIPTS_BUCKET)).toEqual([H.filed, H.fresh, "notes.txt", SAMPLE.receiptHash, stagingPath(BOB, H.legacy)].sort());
+    // Run again: nothing more goes.
+    expect((await runPurge(cfg, now)).counts.unchecked).toBe(0);
+  });
+
+  it("runs the steps that delete receipt files before exports, and stops the exports step at the deadline (E5)", async () => {
+    const db = new FakeTables();
+    const unused = hashOf("unused");
+    file(db, unused, ago(UNUSED_FILE_TTL_MS + DAY));
+    // Many fresh export folders, each listing slow: more than the run has time for.
+    const base58 = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    for (let i = 0; i < 40; i++) db.putObject(EXPORTS_BUCKET, `Exp${"1".repeat(39)}${base58[i]}/x.zip`, BYTES, "application/zip");
+    const lists: string[] = [];
+    fakeSupabase(async (call) => {
+      if (call.path === `/storage/v1/object/list/${EXPORTS_BUCKET}`) {
+        lists.push(String((call.json as { prefix: string }).prefix));
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      return db.handle(call);
+    });
+    const report = await runPurge(supabaseConfig()!, now, { deadline: Date.now() + 200 });
+    // The file steps ran first and did their work...
+    expect(report.counts).toMatchObject({ unusedFiles: 1 });
+    expect(report.skipped).not.toContain("unused");
+    expect(db.objects.has(`${RECEIPTS_BUCKET}/${unused}`)).toBe(false);
+    // ...and the exports step never ran past the deadline through every folder (see export.test.ts for the stop).
+    expect(report.failed).toEqual([]);
+    expect(lists.length).toBeLessThan(41);
   });
 });

@@ -7,13 +7,16 @@
  *   part2      Telegram link codes and sign-in nonces older than a day, prepared texts older than 30 days and the
  *              activity log older than five years (costsnap_purge_part2)
  *   staging    uploads three hours after their latest link (links work two): the objects, then their rows
- *   exports    stored export ZIPs older than an hour
  *   retention  proofs older than five years; holders older than five years whose wallet has no proof of the file left
  *   unused     files never tied to a proof: holders older than 7 days of a file no proof names, then a stored file
  *              older than 7 days that nobody holds and no proof names (its object, then its row)
+ *   unchecked  objects at the top of the receipts bucket that no file row names, three hours after they were written
+ *   exports    stored export ZIPs older than an hour; last, since anyone can make many, and it stops at the deadline
  *
  * So a receipt file stays while a proof of the last five years names it, and 7 days when none ever does. "Names" counts
- * a filed proof and an "attest" event in the log alike, so a proof whose filing failed still keeps its file.
+ * a filed proof, an "attest" event and an "attest_sent" event (logged before a proof transaction goes out) in the log,
+ * and an "attest_failed" event of a proof Solana had not confirmed yet: a proof that landed late, or whose filing
+ * failed, still keeps its file.
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -21,7 +24,7 @@ import { removeExpiredExports } from "./export";
 import { DAY, HOUR, HttpError } from "./http";
 import { isStagingPath, RECEIPTS_BUCKET } from "./receipt-store";
 import { SAMPLE } from "./sample";
-import { removeObjects, rest, rpc, type SupabaseConfig } from "./supabase";
+import { listObjects, removeObjects, rest, rpc, type SupabaseConfig } from "./supabase";
 
 /** Upload links work two hours; their staging objects go an hour after that. */
 export const STAGING_TTL_MS = 3 * HOUR;
@@ -33,12 +36,17 @@ export const RETENTION_YEARS = 5;
 const PAGE = 100;
 const MAX_ROWS = 5_000;
 /**
+ * Staging rows asked for at once: their paths go into the delete request's URL, and 50 keep it near 6 KB, within what
+ * every Supabase gateway takes (a local stack refuses about 8 KB). Every checked upload leaves its row for this step.
+ */
+const STAGING_PAGE = 50;
+/**
  * Rows a lookup asks for at most, well under Supabase's own cap of 1,000 rows an answer: an answer this full may have
  * been cut off, so it is asked again in parts.
  */
 const SELECT_CAP = 200;
 
-export type PurgeStep = "events" | "part2" | "staging" | "exports" | "retention" | "unused";
+export type PurgeStep = "events" | "part2" | "staging" | "retention" | "unused" | "unchecked" | "exports";
 
 export interface PurgeReport {
   /** Every step ran and none failed. */
@@ -67,10 +75,12 @@ export async function runPurge(cfg: SupabaseConfig, now: number = Date.now(), op
     ["events", async () => ({ events: countOf(await rpc(cfg, "costsnap_purge_old_events", {})) })],
     ["part2", async () => ({ part2: countOf(await rpc(cfg, "costsnap_purge_part2", {})) })],
     ["staging", async () => ({ staging: await purgeStaging(cfg, now, deadline) })],
-    ["exports", async () => ({ exports: await removeExpiredExports(cfg, now) })],
     // Before "unused": a file whose last proof just went is deleted in the same run.
     ["retention", () => purgeRetention(cfg, now, deadline)],
     ["unused", () => purgeUnused(cfg, now, deadline)],
+    ["unchecked", async () => ({ unchecked: await purgeUnchecked(cfg, now, deadline) })],
+    // Last: anyone can make export folders, and they must never keep the steps above from running.
+    ["exports", async () => ({ exports: await removeExpiredExports(cfg, now, { deadline }) })],
   ];
   const report: PurgeReport = { ok: true, counts: {}, failed: [], skipped: [] };
   for (const [step, run] of steps) {
@@ -128,13 +138,18 @@ async function present(cfg: SupabaseConfig, table: string, column: string, value
   return found;
 }
 
-/** Files a proof names: a filed proof, or an "attest" event (a proof whose filing failed). */
+/**
+ * Files a proof names: a filed proof; an "attest" event (a proof whose filing failed); an "attest_sent" event (a proof
+ * transaction went out, and may have landed after the answer); or an "attest_failed" event of a proof Solana had not
+ * confirmed yet (one sent before "attest_sent" was logged).
+ */
 async function namedFiles(cfg: SupabaseConfig, hashes: string[]): Promise<Set<string>> {
-  const [proofs, events] = await Promise.all([
+  const [proofs, events, unconfirmed] = await Promise.all([
     present(cfg, "costsnap_proofs", "receipt_sha256", hashes),
-    present(cfg, "costsnap_audit", "receipt_sha256", hashes, { kind: "eq.attest" }),
+    present(cfg, "costsnap_audit", "receipt_sha256", hashes, { kind: "in.(attest,attest_sent)" }),
+    present(cfg, "costsnap_audit", "receipt_sha256", hashes, { kind: "eq.attest_failed", "data->>reason": "eq.unconfirmed" }),
   ]);
-  return new Set([...proofs, ...events]);
+  return new Set([...proofs, ...events, ...unconfirmed]);
 }
 
 /* ---------- Steps ---------- */
@@ -148,7 +163,7 @@ export async function purgeStaging(cfg: SupabaseConfig, now: number, deadline = 
   let removed = 0;
   while (removed < MAX_ROWS && Date.now() <= deadline) {
     const { rows } = await rest<{ path: string }>(cfg, "select", "costsnap_staging", {
-      query: { select: "path", created_at: `lt.${cutoff}`, order: "created_at.asc,path.asc", limit: PAGE },
+      query: { select: "path", created_at: `lt.${cutoff}`, order: "created_at.asc,path.asc", limit: STAGING_PAGE },
     });
     if (rows.length === 0) break;
     const paths = rows.map((r) => r.path);
@@ -156,7 +171,7 @@ export async function purgeStaging(cfg: SupabaseConfig, now: number, deadline = 
     if (staged.length > 0) await removeObjects(cfg, RECEIPTS_BUCKET, staged);
     await rest(cfg, "delete", "costsnap_staging", { query: { path: inList(paths), created_at: `lt.${cutoff}` } });
     removed += rows.length;
-    if (rows.length < PAGE) break;
+    if (rows.length < STAGING_PAGE) break;
   }
   return removed;
 }
@@ -260,4 +275,33 @@ export async function purgeUnused(cfg: SupabaseConfig, now: number, deadline = I
     if (rows.length < PAGE) break;
   }
   return { unusedHolders, unusedFiles };
+}
+
+/**
+ * Objects at the top of the receipts bucket that no file row names, written more than three hours ago: uploads through
+ * links from before staging paths, which nobody checked, or checked bytes whose row was never written (a check stores
+ * the object first). A checked file always has its row, so it is never touched; the next upload of a file whose
+ * object went stores it again. At most MAX_ROWS objects are looked at per run, oldest first; safe to run every day.
+ * Returns how many went.
+ */
+export async function purgeUnchecked(cfg: SupabaseConfig, now: number, deadline = Infinity): Promise<number> {
+  const cutoff = now - STAGING_TTL_MS;
+  let removed = 0;
+  // Objects kept so far stay ahead in the listing: the next page starts after them.
+  let kept = 0;
+  for (let seen = 0; seen < MAX_ROWS && Date.now() <= deadline; ) {
+    const page = await listObjects(cfg, RECEIPTS_BUCKET, "", { limit: PAGE, offset: kept });
+    if (page.length === 0) break;
+    seen += page.length;
+    // Folders (incoming/) have no creation time; anything not named by a SHA-256 is not a final path.
+    const old = page
+      .filter((o) => o.createdAt !== null && Date.parse(o.createdAt) < cutoff && SHA256.test(o.name) && o.name !== SAMPLE.receiptHash)
+      .map((o) => o.name);
+    const filed = await present(cfg, "costsnap_receipt_files", "sha256", old);
+    const unchecked = old.filter((h) => !filed.has(h));
+    if (unchecked.length > 0) removed += (await removeObjects(cfg, RECEIPTS_BUCKET, unchecked)).length;
+    kept += page.length - unchecked.length;
+    if (page.length < PAGE) break;
+  }
+  return removed;
 }

@@ -7,7 +7,7 @@ import type { UiError } from "@/lib/contract";
 import { env } from "@/lib/env";
 import { HttpError } from "@/lib/http";
 import { clientKey, takeLimit, takeLocalLimit } from "@/lib/limits";
-import { ensureReceipt, stagingLink, type EnsureResult } from "@/lib/receipt-store";
+import { checkUpload, receiptState, stagingLink, type EnsureResult, type ReceiptState } from "@/lib/receipt-store";
 import { SAMPLE } from "@/lib/sample";
 import { supabaseConfig } from "@/lib/supabase";
 
@@ -32,11 +32,15 @@ const UNREACHABLE: UiError = {
   retryable: true,
 };
 
+/** Uploads this instance is checking right now, by "<wallet>/<SHA-256>": each is read by one request at a time. */
+const checking = new Set<string>();
+
 /**
  * Makes sure the wallet that signs a prepared text holds the receipt file it names, before the wallet signs: answers
  * stored, or a link to PUT the file to (then the app asks again, and the server reads the file back and checks it).
  * The link is always for the wallet's own staging path: another wallet's checked file never counts, and no link ever
- * reaches the path a checked file is kept under.
+ * reaches the path a checked file is kept under. The text names a wallet but proves no control of it: the upload
+ * makes an unconfirmed holder, which the wallet's own signature confirms in /api/attest.
  */
 export async function POST(req: Request) {
   const refused = refuseForeign(req, FOREIGN);
@@ -59,27 +63,52 @@ export async function POST(req: Request) {
   const cfg = supabaseConfig();
   if (!cfg) return success<Stored>({ stored: true });
 
-  const client = clientKey(req.headers, parsed.signer);
+  // Counted per phone and network only: the wallet in the text is not proven, and counting it would let anyone use up
+  // another wallet's uploads.
+  const client = clientKey(req.headers);
   const calls = takeLocalLimit("upload_call", client);
   if (!calls.ok) return failure(calls.error, 429);
 
-  let result: EnsureResult;
+  let state: ReceiptState;
   try {
-    result = await ensureReceipt(cfg, parsed.receiptHash, parsed.signer);
+    state = await receiptState(cfg, parsed.receiptHash, parsed.signer);
   } catch (err) {
     return unreachable(err);
   }
+  if (state.held) return success<Stored>({ stored: true });
 
+  // Reading an upload back, and each link (up to 25 MiB stored for a while), is counted in the database before it
+  // happens, for everyone together too.
+  const units = await takeLimit("upload", client);
+  if (!units.ok) return failure(units.error, 429);
+
+  const key = `${parsed.signer}/${parsed.receiptHash}`;
+  let result: EnsureResult;
+  if (checking.has(key)) {
+    // Another request is reading this upload right now: this one reads nothing and is answered as if nothing had
+    // arrived yet. The next call sees what that check did.
+    result = { stored: false, rejected: null, removed: false };
+  } else {
+    checking.add(key);
+    try {
+      result = await checkUpload(cfg, parsed.receiptHash, parsed.signer, state.file);
+    } catch (err) {
+      return unreachable(err);
+    } finally {
+      checking.delete(key);
+    }
+  }
+
+  // Whoever had the text could have uploaded: the log says so.
   const event = { kind: "upload" as const, wallet: parsed.signer, receiptSha256: parsed.receiptHash };
   if (result.stored) {
-    if (result.via === "verified") audit(req, { ...event, data: { stored: true, bytes: result.bytes, contentType: result.contentType } });
+    audit(req, { ...event, data: { stored: true, bytes: result.bytes, contentType: result.contentType, walletProven: false } });
     return success<Stored>({ stored: true });
   }
-  if (result.rejected) audit(req, { ...event, data: { stored: false, rejected: result.rejected, removed: result.removed } });
+  if (result.rejected) {
+    audit(req, { ...event, data: { stored: false, rejected: result.rejected, removed: result.removed, walletProven: false } });
+  }
 
-  // Each link lets the phone store up to 25 MiB for a while: counted in the database, for everyone together too.
-  const links = await takeLimit("upload", client);
-  if (!links.ok) return failure(links.error, 429);
   let uploadUrl: string;
   try {
     uploadUrl = await stagingLink(cfg, parsed.receiptHash, parsed.signer);

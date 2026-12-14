@@ -19,17 +19,17 @@ import {
   writeAttestation,
   type PendingProof,
 } from "@/lib/attestation-tx";
-import { audit } from "@/lib/audit";
+import { audit, auditRequired, type AuditEvent } from "@/lib/audit";
 import type { UiError } from "@/lib/contract";
 import { env, MissingConfigError, publicBaseUrl, requireEnv, solanaNetwork, solanaRpcUrl } from "@/lib/env";
 import { HttpError } from "@/lib/http";
 import { later } from "@/lib/later";
 import { clientKey, proofsPerDay, refundLimit, takeLimit, takeLocalLimit } from "@/lib/limits";
 import { recordProof } from "@/lib/proof-index";
-import { heldFile } from "@/lib/receipt-store";
+import { confirmHolder, uploadedFile, type UploadedFile } from "@/lib/receipt-store";
 import { declaresJson, fromAnotherSite, readBody } from "@/lib/request-guard";
 import { SAMPLE } from "@/lib/sample";
-import { supabaseConfig } from "@/lib/supabase";
+import { supabaseConfig, type SupabaseConfig } from "@/lib/supabase";
 import { deliverNewProof, telegramOn } from "@/lib/telegram";
 
 export const runtime = "nodejs";
@@ -59,6 +59,14 @@ const STORAGE_DOWN: UiError = {
 
 /** The proof has to be confirmed, or handed back as still pending, this long after the request came in. */
 const ANSWER_WITHIN_MS = 50_000;
+
+/** The send of a proof could not be logged first: nothing was sent (answered like storage that cannot be reached). */
+class SendNotLogged extends Error {
+  constructor() {
+    super("the send could not be logged");
+    this.name = "SendNotLogged";
+  }
+}
 
 /** A limit reached inside a write: answered with 429 and the limit's own message. */
 class LimitReached extends Error {
@@ -193,20 +201,31 @@ export async function POST(req: Request) {
 
   const key = createHash("sha256").update(body.message).digest("hex");
 
-  // Receipt escrow: with storage on, the signing wallet must hold the receipt file the text names (its own upload was
-  // checked) before the proof is written, unless it is the bundled sample file. Checked before anything is counted;
-  // when storage cannot be reached, nothing is written (fail closed).
+  // Receipt escrow: with storage on, the signing wallet must hold the receipt file the text names (an upload of it for
+  // this wallet was checked) before the proof is written, unless it is the bundled sample file. Anyone with the text
+  // could have uploaded it; the wallet's signature, checked above, shows the wallet itself stands behind that file, so
+  // its holder row is confirmed now, and only a confirmed holder is ever served the file. Checked before anything is
+  // counted; when storage cannot be reached, nothing is written (fail closed).
   const cfg = supabaseConfig();
-  if (cfg && parsed.receiptHash !== SAMPLE.receiptHash) {
-    let held: boolean;
+  const escrow = cfg && parsed.receiptHash !== SAMPLE.receiptHash ? cfg : null;
+  let holder: Record<string, string> = {};
+  if (escrow) {
+    let upload: UploadedFile | null;
     try {
-      held = (await heldFile(cfg, parsed.receiptHash, parsed.signer)) !== null;
+      upload = await uploadedFile(escrow, parsed.receiptHash, parsed.signer);
+      if (upload && !upload.confirmed) {
+        // Gone meanwhile (the daily clean-up): the app uploads the file again.
+        if (await confirmHolder(escrow, parsed.receiptHash, parsed.signer)) holder = { holder: "confirmed_now" };
+        else upload = null;
+      } else if (upload) {
+        holder = { holder: "confirmed_before" };
+      }
     } catch (err) {
       console.warn(`attest: receipt storage failed (${err instanceof HttpError ? err.message : "error"})`);
       failed(req, parsed, key, STORAGE_DOWN, "storage_unavailable");
       return fail(STORAGE_DOWN, 503);
     }
-    if (!held) {
+    if (!upload) {
       failed(req, parsed, key, RECEIPT_MISSING, "receipt_missing");
       return NextResponse.json<AttestResponse>({ ok: false, code: "receipt_missing", error: RECEIPT_MISSING }, { status: 409 });
     }
@@ -248,6 +267,7 @@ export async function POST(req: Request) {
           signature: new Uint8Array(signature),
           memoProgram: env("MEMO_PROGRAM") === "v2" ? MEMO_V2 : MEMO_V4,
           deadline: startedAt + ANSWER_WITHIN_MS,
+          onSend: (txSignature) => logSent(req, escrow, parsed, txSignature),
         });
         return { signature: written, via: "written" };
       } catch (err) {
@@ -255,6 +275,8 @@ export async function POST(req: Request) {
           if (unconfirmed.size >= 1000) unconfirmed.delete(unconfirmed.keys().next().value!);
           unconfirmed.set(key, err.pending);
         }
+        // The send could not be logged, so nothing was sent: it does not count.
+        if (err instanceof SendNotLogged) refundLimit(kind, client);
         if (err instanceof AttestationSendError && err.kind === "unfunded") {
           // Nothing was sent, so it does not count. For the owner, in the server log: the sponsor key needs SOL.
           noteUnfunded();
@@ -275,7 +297,7 @@ export async function POST(req: Request) {
     written = await write;
   } catch (err) {
     const [error, status, reason] = failureOf(err);
-    failed(req, parsed, key, error, reason);
+    failed(req, parsed, key, error, reason, holder);
     return fail(error, status);
   }
   // Filed and logged on every success, a proof already on chain included; filing is idempotent by signature. Once
@@ -292,14 +314,39 @@ export async function POST(req: Request) {
     wallet: body.wallet,
     receiptSha256: parsed.receiptHash,
     proofSignature: written.signature,
-    data: { sample: parsed.sample !== null, payment: parsed.payment, via: written.via, shared },
+    // The wallet's signature was checked; with storage on, its holder row is confirmed (now, or by an earlier request).
+    data: { sample: parsed.sample !== null, payment: parsed.payment, via: written.via, shared, walletProven: true, ...holder },
   });
   return ok(written.signature);
+}
+
+/**
+ * Logs a proof transaction as it goes out ("attest_sent": its signature and the receipt's SHA-256), so the daily
+ * clean-up keeps the receipt file of a proof that lands after the answer, or whose filing fails. With receipt storage
+ * the row is written first, or nothing is sent; for the sample, or without storage, nothing depends on it and it is
+ * written after the answer when it can be.
+ */
+async function logSent(req: Request, escrow: SupabaseConfig | null, parsed: ParsedAttestation, txSignature: string): Promise<void> {
+  const event: AuditEvent = {
+    kind: "attest_sent",
+    wallet: parsed.signer,
+    receiptSha256: parsed.receiptHash,
+    proofSignature: txSignature,
+    data: { sample: parsed.sample !== null, payment: parsed.payment },
+  };
+  if (!escrow) return audit(req, event);
+  try {
+    await auditRequired(escrow, req, event);
+  } catch (err) {
+    console.warn(`attest: the send could not be logged, so it was not sent (${err instanceof HttpError ? err.message : "error"})`);
+    throw new SendNotLogged();
+  }
 }
 
 /** The answer for a write that failed, and a short reason for the activity log. */
 function failureOf(err: unknown): [UiError, number, string] {
   if (err instanceof LimitReached) return [err.error, 429, "limit"];
+  if (err instanceof SendNotLogged) return [STORAGE_DOWN, 503, "storage_unavailable"];
   if (err instanceof AttestationSendError && err.kind === "unconfirmed") {
     return [{ kind: "network", message: "Solana has not confirmed the proof yet. Try again in a minute.", retryable: true }, 504, err.kind];
   }
@@ -322,9 +369,9 @@ const MAX_LOGGED_FAILURES = 10_000;
 
 /**
  * Logs a proof that was not written, for a text this server sealed and the wallet signed: at most once per text and
- * reason on this instance while the text lives.
+ * reason on this instance while the text lives. `extra` joins the row's data (the holder confirmation).
  */
-function failed(req: Request, parsed: ParsedAttestation, textKey: string, error: UiError, reason: string): void {
+function failed(req: Request, parsed: ParsedAttestation, textKey: string, error: UiError, reason: string, extra: Record<string, string> = {}): void {
   const now = Date.now();
   const id = `${textKey}|${reason}`;
   if ((loggedFailures.get(id) ?? 0) > now) return;
@@ -338,7 +385,7 @@ function failed(req: Request, parsed: ParsedAttestation, textKey: string, error:
     kind: "attest_failed",
     wallet: parsed.signer,
     receiptSha256: parsed.receiptHash,
-    data: { sample: parsed.sample !== null, payment: parsed.payment, errorKind: error.kind, reason },
+    data: { sample: parsed.sample !== null, payment: parsed.payment, errorKind: error.kind, reason, ...extra },
   });
 }
 

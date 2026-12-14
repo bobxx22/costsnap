@@ -179,9 +179,10 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
         },
       ];
     case "upload":
-      // Each upload link lets the phone store up to 25 MiB for a few hours: counted for everyone, so the bucket
-      // cannot be filled whatever devices, networks and wallets are used. A receipt needs one link, two after a bad
-      // upload.
+      // Each check of an upload reads up to 25 MiB back, and each upload link lets the phone store as much for a few
+      // hours: counted for everyone, so neither can be run up whatever devices and networks are used. A receipt takes
+      // two (a link, then the check), more after a bad upload. Never per wallet: the wallet in a text is not proven,
+      // so counting it would let anyone use up another wallet's uploads.
       return [
         {
           scope: "total",
@@ -194,12 +195,6 @@ function limitRules(kind: LimitKind | LocalLimitKind): LimitRule[] {
           max: 60,
           window: HOUR,
           error: limitError("Too many receipt uploads from this phone in the last hour. Try again later."),
-        },
-        {
-          scope: "wallet",
-          max: 60,
-          window: HOUR,
-          error: limitError("Too many receipt uploads for this wallet in the last hour. Try again later."),
         },
         {
           scope: "network",

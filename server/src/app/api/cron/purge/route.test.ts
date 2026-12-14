@@ -53,11 +53,13 @@ describe("GET /api/cron/purge", () => {
     expect(res.headers.get("cache-control")).toBe("no-store");
     const body = (await res.json()) as { ok: boolean; counts: Record<string, number> };
     expect(body).toMatchObject({ ok: true, failed: [], skipped: [] });
-    expect(body.counts).toEqual({ events: 0, part2: 0, staging: 0, exports: 0, oldProofs: 0, oldHolders: 0, unusedHolders: 1, unusedFiles: 1 });
+    expect(body.counts).toEqual({ events: 0, part2: 0, staging: 0, oldProofs: 0, oldHolders: 0, unusedHolders: 1, unusedFiles: 1, unchecked: 0, exports: 0 });
     expect(db.rows("costsnap_receipt_files")).toEqual([]);
     expect(db.objects.size).toBe(0);
     const lines = log.mock.calls.map(([line]) => String(line));
-    expect(lines).toEqual([expect.stringMatching(/^Purge: events 0, part2 0, staging 0, exports 0, oldProofs 0, oldHolders 0, unusedHolders 1, unusedFiles 1 in \d+\.\d s$/)]);
+    expect(lines).toEqual([
+      expect.stringMatching(/^Purge: events 0, part2 0, staging 0, oldProofs 0, oldHolders 0, unusedHolders 1, unusedFiles 1, unchecked 0, exports 0 in \d+\.\d s$/),
+    ]);
     for (const line of lines) expect(line).not.toMatch(new RegExp(`${HASH}|${WALLET}`));
   });
 

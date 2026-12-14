@@ -123,8 +123,8 @@ export async function proofCountOf(cfg: SupabaseConfig, wallet: string): Promise
 
 /**
  * The wallet's filed proofs in the contract's shape, newest first, at most MAX_PROOFS, with `signer` and
- * `fileStored` (whether the wallet holds the receipt file the proof names: its own upload of it was checked).
- * Throws SupabaseError.
+ * `fileStored` (whether the wallet holds the receipt file the proof names: an upload of it for the wallet was checked
+ * and the wallet's signature confirmed it). Throws SupabaseError.
  */
 export async function proofsOf(cfg: SupabaseConfig, wallet: string, limit: number = MAX_PROOFS): Promise<Proof[]> {
   const rows = await proofRowsOf(cfg, [wallet], Math.min(limit, MAX_PROOFS));
@@ -144,7 +144,7 @@ export async function proofsOf(cfg: SupabaseConfig, wallet: string, limit: numbe
 
 /**
  * A filed proof in the contract's shape; null when its text is not a CostSnap proof (it always is). `held`: the files
- * the proof's signer holds, by SHA-256.
+ * the proof's signer holds, by SHA-256 (never the sample's, which is public and not kept).
  */
 export function proofFromRow(row: ProofRow, held: Set<string>): Proof | null {
   const parsed = parseAttestationText(row.text);
@@ -159,8 +159,8 @@ export function proofFromRow(row: ProofRow, held: Set<string>): Proof | null {
     receiptHash,
     valuation: storedValuation(row.valuation) ?? valuationFromText(parsed, storedFields(row.fields)),
     signer: row.signer,
-    // The bundled sample file is part of the server itself.
-    fileStored: receiptHash === SAMPLE.receiptHash || held.has(receiptHash),
+    // Only a file CostSnap keeps for the signer; the bundled sample file is public, not kept, as the app says too.
+    fileStored: held.has(receiptHash),
   };
 }
 

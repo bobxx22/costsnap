@@ -146,9 +146,9 @@ describe("listing proofs", () => {
     });
     const proofs = await proofsOf(supabaseConfig()!, WALLET);
     expect(Object.fromEntries(calls[0]!.url.searchParams)).toMatchObject({ signer: `eq.${WALLET}`, order: "written_at.desc", limit: String(MAX_PROOFS) });
-    // Only real receipt hashes are looked up, and only as held by this wallet: the sample file is part of the server.
+    // Only real receipt hashes are looked up, and only as held by this wallet, confirmed: the sample file is public.
     const holders = calls.find((c) => c.path === "/rest/v1/costsnap_receipt_holders")!;
-    expect(Object.fromEntries(holders.url.searchParams)).toMatchObject({ wallet: `eq.${WALLET}`, sha256: `in.(${HASH})` });
+    expect(Object.fromEntries(holders.url.searchParams)).toMatchObject({ wallet: `eq.${WALLET}`, sha256: `in.(${HASH})`, confirmed: "is.true" });
     expect(calls.find((c) => c.path === "/rest/v1/costsnap_receipt_files")!.url.searchParams.get("sha256")).toBe(`in.(${HASH})`);
     expect(proofs[0]).toEqual({
       id: "ProofSig111",
@@ -161,13 +161,16 @@ describe("listing proofs", () => {
       signer: WALLET,
       fileStored: false,
     });
-    expect(proofs[1]).toMatchObject({ id: "ProofSig222", fileStored: true });
+    // The sample's file is public, not kept: the server says so as the app does (R4).
+    expect(proofs[1]).toMatchObject({ id: "ProofSig222", fileStored: false });
     // Without the prepared valuation, the numbers come from the text itself.
     expect(proofs[1]!.valuation).toEqual(valuationFromText(PARSED));
   });
 
-  it("marks a proof whose file the server holds", () => {
+  it("marks a proof whose file the server holds, and never a sample's (R4)", () => {
     expect(proofFromRow(row(), new Set([HASH]))?.fileStored).toBe(true);
+    expect(proofFromRow(row(), new Set())?.fileStored).toBe(false);
+    expect(proofFromRow(row({ receipt_sha256: SAMPLE.receiptHash }), new Set())?.fileStored).toBe(false);
     expect(proofFromRow(row({ text: "not a proof" }), new Set())).toBeNull();
   });
 

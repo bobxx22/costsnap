@@ -26,7 +26,7 @@ const KEYS: Record<string, string> = {
 /** Columns a row gets by default when inserted, as the schema's defaults. */
 const DEFAULTS: Record<string, (now: string) => Row> = {
   costsnap_receipt_files: (now) => ({ stored_at: now }),
-  costsnap_receipt_holders: (now) => ({ verified_at: now }),
+  costsnap_receipt_holders: (now) => ({ verified_at: now, confirmed: false }),
   costsnap_staging: (now) => ({ created_at: now }),
   costsnap_proofs: (now) => ({ written_at: now }),
 };

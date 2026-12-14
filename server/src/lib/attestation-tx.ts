@@ -136,6 +136,11 @@ export interface WriteOptions {
   timeoutMs?: number;
   /** Absolute time (ms) to stop waiting by, for a caller with a time limit of its own; wins over timeoutMs. */
   deadline?: number;
+  /**
+   * Runs once the transaction passed simulation, right before it is first sent, with its signature: when it throws,
+   * nothing is sent and writeAttestation throws that error.
+   */
+  onSend?: (signature: string) => Promise<void>;
 }
 
 /** A sent proof that was not confirmed yet when the server stopped waiting; it may still land until the height. */
@@ -178,7 +183,7 @@ export function unfundedRecently(now: number = Date.now()): boolean {
   return now - unfundedAt < 60_000;
 }
 
-export async function buildAttestationTransaction(opts: Omit<WriteOptions, "rpc" | "timeoutMs"> & {
+export async function buildAttestationTransaction(opts: Omit<WriteOptions, "rpc" | "timeoutMs" | "deadline" | "onSend"> & {
   latestBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
 }) {
   const memoProgram = opts.memoProgram ?? MEMO_V4;
@@ -227,6 +232,7 @@ export async function writeAttestation(opts: WriteOptions): Promise<string> {
 
   const deadline = opts.deadline ?? Date.now() + (opts.timeoutMs ?? 48_000);
   const pending: PendingProof = { signature, lastValidBlockHeight: latestBlockhash.lastValidBlockHeight };
+  if (opts.onSend) await opts.onSend(signature);
   const send = () =>
     opts.rpc
       .sendTransaction(wire, { encoding: "base64", skipPreflight: true, maxRetries: 0n })

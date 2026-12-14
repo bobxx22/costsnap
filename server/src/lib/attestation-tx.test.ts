@@ -157,6 +157,39 @@ describe("writeAttestation", () => {
     expect((error as AttestationSendError).pending?.signature).toMatch(/^[1-9A-HJ-NP-Za-km-z]{64,88}$/);
   });
 
+  it("hands the signature to onSend after simulation and before the first send, and sends nothing when it throws (E3)", async () => {
+    const sponsor = await generateKeyPairSigner();
+    const wallet = await generateKeyPairSigner();
+    const order: string[] = [];
+    const rpcOf = () =>
+      fakeRpc({
+        getLatestBlockhash: () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 100n } }),
+        simulateTransaction: () => (order.push("simulate"), { value: { err: null } }),
+        sendTransaction: () => (order.push("send"), "sig"),
+      });
+    const opts = { sponsor, text: PROOF, signer: wallet.address, signature: new Uint8Array(64), timeoutMs: 0 };
+    const seen: string[] = [];
+    const error = await writeAttestation({ ...opts, rpc: rpcOf(), onSend: async (signature) => void (order.push("onSend"), seen.push(signature)) }).catch((e: unknown) => e);
+    expect(order).toEqual(["simulate", "onSend", "send"]);
+    // The signature onSend saw is the transaction's own.
+    expect(seen).toEqual([(error as AttestationSendError).pending!.signature]);
+
+    order.length = 0;
+    const refused = new Error("the log cannot be written");
+    const thrown = await writeAttestation({ ...opts, rpc: rpcOf(), onSend: async () => Promise.reject(refused) }).catch((e: unknown) => e);
+    expect(thrown).toBe(refused);
+    expect(order).toEqual(["simulate"]);
+
+    // A transaction refused in simulation never reaches onSend.
+    const onSend = vi.fn(async () => {});
+    const rpc = fakeRpc({
+      getLatestBlockhash: () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 100n } }),
+      simulateTransaction: () => ({ value: { err: "AccountNotFound" } }),
+    });
+    expect(await writeAttestation({ ...opts, rpc, onSend }).catch((e: unknown) => e)).toMatchObject({ kind: "unfunded" });
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("keeps waiting through a failed status read once the transaction is out", async () => {
     let reads = 0;
     const result = await write(

@@ -3,7 +3,9 @@ import { generateKeyPairSigner, signBytes } from "@solana/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attestationText, isoSeconds, sealText, type AttestationFields } from "@/lib/attestation";
 import { settleLater } from "@/lib/later";
+import { heldFile } from "@/lib/receipt-store";
 import { SAMPLE } from "@/lib/sample";
+import { supabaseConfig } from "@/lib/supabase";
 import { textSha256 } from "@/lib/proof-index";
 import { fakeSupabase, type FakeCall } from "@/test/fake-supabase";
 import { FakeTables } from "@/test/fake-tables";
@@ -416,9 +418,104 @@ describe("POST /api/attest with receipt storage", () => {
         kind: "attest",
         wallet: body.wallet,
         proof_signature: signature,
-        data: { sample: false, payment: fields.payment.signature, via: "written", shared: false },
+        data: { sample: false, payment: fields.payment.signature, via: "written", shared: false, walletProven: true, holder: "confirmed_now" },
       }),
     ]);
+  });
+
+  it("confirms the signer's holder row once its signature checks out, so the file is served from then on (E4)", async () => {
+    const { db, calls } = project();
+    const body = await signedBody();
+    hold(db, body.wallet);
+    const cfg = supabaseConfig()!;
+    // Uploaded for the wallet by whoever had the text: not served yet.
+    expect(await heldFile(cfg, fields.receiptHash, body.wallet)).toBeNull();
+    // A signature that does not check out confirms nothing.
+    const forged = await post({ ...body, signature: Buffer.from(new Uint8Array(64).fill(1)).toString("base64") });
+    expect(forged.status).toBe(400);
+    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+    expect(db.rows("costsnap_receipt_holders")[0]).not.toMatchObject({ confirmed: true });
+
+    expect((await post(body)).status).toBe(200);
+    expect(db.rows("costsnap_receipt_holders")).toEqual([expect.objectContaining({ wallet: body.wallet, confirmed: true })]);
+    expect(await heldFile(cfg, fields.receiptHash, body.wallet)).toMatchObject({ sha256: fields.receiptHash });
+
+    // Confirmed once: a retry of the same text writes nothing more to the row, and says it was confirmed before.
+    const patches = calls.filter((c) => c.method === "PATCH").length;
+    sponsorProofCandidates.mockResolvedValue([{ signature: "AlreadyWritten3333", blockTimeSec: null, text: body.message }]);
+    expect((await post(body)).status).toBe(200);
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(patches);
+    await settleLater();
+    expect(audits(calls).filter((a) => a.kind === "attest").map((a) => (a.data as { holder: string }).holder)).toEqual(["confirmed_now", "confirmed_before"]);
+  });
+
+  it("asks for the upload again when the holder row went between the check and its confirmation", async () => {
+    const db = new FakeTables();
+    fakeSupabase((call) => {
+      // The daily clean-up deletes the row just before the confirmation reaches it.
+      if (call.method === "PATCH" && call.path === "/rest/v1/costsnap_receipt_holders") db.tables.costsnap_receipt_holders = [];
+      return db.handle(call);
+    });
+    const body = await signedBody();
+    hold(db, body.wallet);
+    const res = await post(body);
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("receipt_missing");
+    expect(writeAttestation).not.toHaveBeenCalled();
+  });
+
+  it("logs the send, with the transaction's signature, before the transaction goes out (E3)", async () => {
+    const { db } = project();
+    const body = await signedBody();
+    hold(db, body.wallet);
+    const order: string[] = [];
+    writeAttestation.mockImplementationOnce(async (opts: { onSend: (signature: string) => Promise<void> }) => {
+      await opts.onSend("SentProof111111111111111111111111111111111111111111111111111111111");
+      order.push(`sent with ${db.rows("costsnap_audit").filter((r) => r.kind === "attest_sent").length} attest_sent row`);
+      return "SentProof111111111111111111111111111111111111111111111111111111111";
+    });
+    expect((await post(body)).status).toBe(200);
+    expect(order).toEqual(["sent with 1 attest_sent row"]);
+    expect(db.rows("costsnap_audit").find((r) => r.kind === "attest_sent")).toMatchObject({
+      wallet: body.wallet,
+      receipt_sha256: fields.receiptHash,
+      proof_signature: "SentProof111111111111111111111111111111111111111111111111111111111",
+      data: { sample: false, payment: fields.payment.signature },
+    });
+  });
+
+  it("sends nothing, answers 503 and gives the count back when the send cannot be logged first (E3)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { db } = project();
+    const body = await signedBody();
+    hold(db, body.wallet);
+    db.down.add("costsnap_audit");
+    db.downStatus = 400;
+    let sent = false;
+    writeAttestation.mockImplementationOnce(async (opts: { onSend: (signature: string) => Promise<void> }) => {
+      await opts.onSend("NeverSent11111111111111111111111111111111111111111111111111111111");
+      sent = true;
+      return "NeverSent11111111111111111111111111111111111111111111111111111111";
+    });
+    const res = await post(body);
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toEqual({ kind: "network", message: "Receipt storage cannot be reached right now. Try again in a minute.", retryable: true });
+    expect(sent).toBe(false);
+    expect(refundLimit).toHaveBeenCalledWith("attest", expect.objectContaining({ wallet: body.wallet }));
+    // The same text may be tried again once the log works.
+    db.down.clear();
+    expect((await post(body)).status).toBe(200);
+  });
+
+  it("never holds the sample up for the send's log row, even with the project down", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    fakeSupabase(() => new Response("down", { status: 503 }));
+    writeAttestation.mockImplementationOnce(async (opts: { onSend: (signature: string) => Promise<void> }) => {
+      await opts.onSend("SampleSent1111111111111111111111111111111111111111111111111111111");
+      return "SampleSent1111111111111111111111111111111111111111111111111111111";
+    });
+    expect((await post(await signedBody({ sample: true, receiptHash: SAMPLE.receiptHash }))).status).toBe(200);
+    await settleLater();
   });
 
   it("files and logs a proof already on chain too", async () => {

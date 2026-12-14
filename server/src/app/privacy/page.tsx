@@ -25,7 +25,7 @@ export default function Privacy() {
         <li>
           <b>The receipt file</b>, exactly as the phone sent it before you signed, including anything inside it, such as the
           time a photo was taken. It is the evidence the proof names by its SHA-256, so it cannot be swapped later. CostSnap
-          also keeps which wallets uploaded it themselves: only their proofs show it.
+          also keeps which wallets it was uploaded for: only the proofs those wallets signed show it.
         </li>
         <li>
           <b>What was read</b> from the receipt, <b>what you changed</b>, <b>the payments offered</b> and <b>the proof you
@@ -44,9 +44,9 @@ export default function Privacy() {
         </li>
       </ul>
       <p>
-        To read a receipt, a downscaled copy of a photo, or the PDF as it is, is passed to the Anthropic API: a photo once, a
-        PDF twice (its length is counted first). That copy is not kept. Buyer names and card numbers are not extracted.
-        There are no analytics and no advertising.
+        A downscaled copy of a photo, or the PDF as it is, is passed to the Anthropic API to read it (a PDF also once before,
+        to count its length; a try that fails is repeated once). That copy is not kept. Buyer names and card numbers are not
+        extracted. There are no analytics and no advertising.
       </p>
 
       <h2>Where</h2>
@@ -64,7 +64,7 @@ export default function Privacy() {
 
       <h2>Who can see it</h2>
       <ul>
-        <li>You, signed in to the app with your wallet: your proofs, and the receipt files your wallet uploaded itself.</li>
+        <li>You, signed in to the app with your wallet: your proofs, and the receipt files uploaded for them.</li>
         <li>
           Whoever you give a private link: a proof link with a key, like the ones the Telegram bot sends, also shows the
           receipt file.
@@ -83,9 +83,9 @@ export default function Privacy() {
       <ul>
         <li>Proofs and the activity log: five years, then deleted.</li>
         <li>
-          A receipt file: while a proof of the last five years names it, then deleted. A file no proof names, for example
-          when you left before signing, is deleted 7 days after it was uploaded; an upload that was never checked, after 3
-          hours.
+          A receipt file: while a proof of the last five years names it, then deleted (a proof CostSnap sent counts even when
+          its confirmation never came back). A file no proof names, for example when you left before signing, is deleted 7
+          days after it was uploaded; an upload that was never checked, after 3 hours.
         </li>
         <li>
           Limit counters: 30 days. Payment options prepared for signing: 30 days (the one you sign stays with its proof).

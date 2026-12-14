@@ -9,8 +9,8 @@
  *
  * A wallet may export 10 times in 24 hours, one at a time, and an instance builds two at most at once (the files and
  * the archive are in memory). A ZIP for download is stored privately in costsnap-exports under
- * <wallet>/<UTC time>-<random>.zip for the hour its link works; every export deletes the older ones it finds, and the
- * daily clean-up deletes any left.
+ * <wallet>/<UTC time>-<random>.zip for the hour its link works (never one without proofs); every export deletes the
+ * older ones it finds, and the daily clean-up deletes any left.
  */
 
 import { randomBytes } from "node:crypto";
@@ -411,22 +411,32 @@ let lastSweep = 0;
 export async function sweepExports(cfg: SupabaseConfig, now: number = Date.now()): Promise<number> {
   if (now - lastSweep < 10 * MINUTE) return 0;
   lastSweep = now;
-  return removeExpiredExports(cfg, now, 100);
+  return removeExpiredExports(cfg, now, { maxFolders: 100, deadline: Date.now() + 30_000 });
 }
 
 /**
  * Deletes the stored exports older than an hour in up to `maxFolders` wallets' folders (the daily clean-up passes
- * many); the folders are listed first, a hundred at a time. Returns how many exports went. Throws SupabaseError.
+ * many); the folders are listed first, a hundred at a time. Past `deadline` (ms, by the clock) no further page or
+ * folder is started: what is left goes next time. Returns how many exports went. Throws SupabaseError.
  */
-export async function removeExpiredExports(cfg: SupabaseConfig, now: number = Date.now(), maxFolders = 5_000): Promise<number> {
+export async function removeExpiredExports(
+  cfg: SupabaseConfig,
+  now: number = Date.now(),
+  opts: { maxFolders?: number; deadline?: number } = {},
+): Promise<number> {
+  const maxFolders = opts.maxFolders ?? 5_000;
+  const deadline = opts.deadline ?? Infinity;
   const wallets: string[] = [];
-  for (let offset = 0; offset < maxFolders; offset += 100) {
+  for (let offset = 0; offset < maxFolders && Date.now() <= deadline; offset += 100) {
     const page = await listObjects(cfg, EXPORTS_BUCKET, "", { limit: Math.min(100, maxFolders - offset), offset });
     // Folders are listed without a creation time; each is a wallet.
     for (const o of page) if (o.createdAt === null && ADDRESS.test(o.name)) wallets.push(o.name);
     if (page.length < 100) break;
   }
   let removed = 0;
-  for (const wallet of wallets) removed += await removeOldExports(cfg, wallet, now);
+  for (const wallet of wallets) {
+    if (Date.now() > deadline) break;
+    removed += await removeOldExports(cfg, wallet, now);
+  }
   return removed;
 }

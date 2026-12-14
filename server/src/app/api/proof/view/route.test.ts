@@ -35,7 +35,7 @@ beforeEach(() => {
       proofRowOf(NAMING_PROOF, { signer: OTHER_WALLET, receiptHash: HASH }),
     )
     .put("costsnap_receipt_files", { sha256: HASH, bytes: 4, content_type: "image/png", first_wallet: WALLET, stored_at: "2026-12-12T10:04:00Z" })
-    .put("costsnap_receipt_holders", { sha256: HASH, wallet: WALLET, verified_at: "2026-12-12T10:04:00Z" })
+    .put("costsnap_receipt_holders", { sha256: HASH, wallet: WALLET, verified_at: "2026-12-12T10:04:00Z", confirmed: true })
     .putObject("costsnap-receipts", HASH, new Uint8Array([0x89, 0x50, 0x4e, 0x47]), "image/png");
   calls = fakeSupabase(db.handle).calls;
 });
@@ -86,6 +86,12 @@ describe("GET /api/proof/view", () => {
   it("answers 404 for a valid key of a proof whose signer never uploaded the file it names (S1)", async () => {
     const res = await view(NAMING_PROOF, viewKey(NAMING_PROOF, SECRET));
     expect(res.status).toBe(404);
+    expect(calls.some((c) => c.path.startsWith("/storage/"))).toBe(false);
+  });
+
+  it("answers 404 while the signer has not confirmed the upload made for it (E4)", async () => {
+    db.rows("costsnap_receipt_holders")[0]!.confirmed = false;
+    expect((await view(HELD, viewKey(HELD, SECRET))).status).toBe(404);
     expect(calls.some((c) => c.path.startsWith("/storage/"))).toBe(false);
   });
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attestationText, isoSeconds, sealText, type AttestationFields } from "@/lib/attestation";
 import { settleLater } from "@/lib/later";
+import { clientHashes, clientKey } from "@/lib/limits";
 import { stagingPath } from "@/lib/receipt-store";
 import { SAMPLE } from "@/lib/sample";
 import { fakeSupabase, type FakeCall } from "@/test/fake-supabase";
@@ -78,8 +79,10 @@ describe("POST /api/receipt/upload", () => {
     expect(first.status).toBe(200);
     expect(first.headers.get("cache-control")).toBe("no-store");
     expect(await first.json()).toEqual({ ok: true, stored: false, uploadUrl: linkFor() });
-    // The link is counted in the database and recorded for the clean-up.
-    expect(db.rows("costsnap_limit_events")).toEqual([expect.objectContaining({ kind: "upload", wallet_hash: expect.stringMatching(/^[0-9a-f]{32}$/) })]);
+    // The link is counted in the database (per phone and network, never per wallet) and recorded for the clean-up.
+    expect(db.rows("costsnap_limit_events")).toEqual([
+      expect.objectContaining({ kind: "upload", device_hash: expect.stringMatching(/^[0-9a-f]{32}$/), wallet_hash: null }),
+    ]);
     expect(db.rows("costsnap_staging")).toEqual([expect.objectContaining({ path: staged(), wallet: WALLET, sha256: PHOTO_HASH })]);
 
     // The phone PUTs the file to the link; the next call reads it back, stores it and holds it.
@@ -87,19 +90,29 @@ describe("POST /api/receipt/upload", () => {
     const second = await post(body);
     expect(await second.json()).toEqual({ ok: true, stored: true });
     expect(db.objects.get(`${BUCKET}/${PHOTO_HASH}`)!.bytes).toEqual(PHOTO);
+    // The staging object goes; its row stays, so the clean-up deletes anything PUT through the link later (E1).
     expect(db.objects.has(`${BUCKET}/${staged()}`)).toBe(false);
+    expect(db.rows("costsnap_staging")).toEqual([expect.objectContaining({ path: staged() })]);
     expect(db.rows("costsnap_receipt_files")).toEqual([expect.objectContaining({ sha256: PHOTO_HASH, bytes: PHOTO.length, content_type: "image/jpeg", first_wallet: WALLET })]);
-    expect(db.rows("costsnap_receipt_holders")).toEqual([expect.objectContaining({ sha256: PHOTO_HASH, wallet: WALLET })]);
+    // Held for the wallet the text names, unconfirmed until that wallet signs (E4).
+    expect(db.rows("costsnap_receipt_holders")).toEqual([expect.objectContaining({ sha256: PHOTO_HASH, wallet: WALLET, confirmed: false })]);
     await settleLater();
     expect(audits()).toEqual([
-      expect.objectContaining({ kind: "upload", wallet: WALLET, receipt_sha256: PHOTO_HASH, data: { stored: true, bytes: PHOTO.length, contentType: "image/jpeg" } }),
+      expect.objectContaining({
+        kind: "upload",
+        wallet: WALLET,
+        receipt_sha256: PHOTO_HASH,
+        data: { stored: true, bytes: PHOTO.length, contentType: "image/jpeg", walletProven: false },
+      }),
     ]);
+    // The check was counted before the upload was read.
+    expect(db.rows("costsnap_limit_events")).toHaveLength(2);
 
-    // Held: answered from the rows, no new link counted.
+    // Held: answered from the rows, nothing read and nothing counted.
     const before = calls.length;
     expect(await (await post(body)).json()).toEqual({ ok: true, stored: true });
     expect(calls.slice(before).map((c) => c.path).sort()).toEqual(["/rest/v1/costsnap_receipt_files", "/rest/v1/costsnap_receipt_holders"]);
-    expect(db.rows("costsnap_limit_events")).toHaveLength(1);
+    expect(db.rows("costsnap_limit_events")).toHaveLength(2);
   });
 
   it("answers a wallet that names another wallet's file with a link of its own, never with stored (S1)", async () => {
@@ -120,7 +133,7 @@ describe("POST /api/receipt/upload", () => {
     const deleted = calls.filter((c) => c.method === "DELETE" && c.path === `/storage/v1/object/${BUCKET}`).flatMap((c) => (c.json as { prefixes: string[] }).prefixes);
     expect(deleted).toEqual([staged()]);
     await settleLater();
-    expect(audits()).toEqual([expect.objectContaining({ kind: "upload", data: { stored: false, rejected: "wrong_hash", removed: true } })]);
+    expect(audits()).toEqual([expect.objectContaining({ kind: "upload", data: { stored: false, rejected: "wrong_hash", removed: true, walletProven: false } })]);
   });
 
   it("needs no upload for the bundled sample file, nor without storage", async () => {
@@ -179,16 +192,59 @@ describe("POST /api/receipt/upload", () => {
     expect((await post(sealed({ receiptHash: SAMPLE.receiptHash }))).status).toBe(200);
   });
 
-  it("hands out 60 upload links per wallet an hour, counted in the database whatever the phone", async () => {
+  it("never counts uploads per wallet: links others take for a wallet do not refuse its own (E4)", async () => {
+    // Someone with a text prepared for WALLET asks for links from 70 phones and networks.
     const body = sealed();
-    for (let i = 0; i < 60; i++) expect((await post(body, { "x-costsnap-device": `links-${i}` })).status).toBe(200);
-    const refused = await post(body, { "x-costsnap-device": "links-new" });
+    for (let i = 0; i < 70; i++) {
+      expect((await post(body, { "x-costsnap-device": `eve-${i}`, "x-forwarded-for": `192.0.2.${i + 1}` })).status).toBe(200);
+    }
+    // The wallet's own phone still gets its link.
+    const own = await post(body, { "x-costsnap-device": "own-phone", "x-forwarded-for": "198.51.100.1" });
+    expect(await own.json()).toEqual({ ok: true, stored: false, uploadUrl: linkFor() });
+    expect(db.rows("costsnap_limit_events").every((e) => e.wallet_hash === null)).toBe(true);
+  });
+
+  it("counts each check and link in the database before reading anything, per network across instances (E2)", async () => {
+    const headers = { "x-costsnap-device": "e2-phone", "x-forwarded-for": "203.0.113.50" };
+    // Other instances have taken this network's 120 an hour already.
+    const { network } = clientHashes(clientKey(new Headers(headers)));
+    const at = new Date().toISOString();
+    for (let i = 0; i < 120; i++) db.put("costsnap_limit_events", { kind: "upload", device_hash: `other-${i}`, network_hash: network, wallet_hash: null, at });
+    db.putObject(BUCKET, staged(), new Uint8Array(1024).fill(0x41), "image/jpeg");
+    const refused = await post(sealed(), headers);
     expect(refused.status).toBe(429);
-    expect((await refused.json()).error).toMatchObject({ kind: "limit", message: expect.stringMatching(/receipt uploads for this wallet/) });
-    expect(db.rows("costsnap_limit_events").filter((e) => e.kind === "upload")).toHaveLength(60);
-    // A file already held needs no link: it is still answered.
-    db.put("costsnap_receipt_files", { sha256: PHOTO_HASH, bytes: 1, content_type: "image/jpeg", first_wallet: WALLET, stored_at: "2026-12-13T10:00:00Z" })
-      .put("costsnap_receipt_holders", { sha256: PHOTO_HASH, wallet: WALLET, verified_at: "2026-12-13T10:00:00Z" });
-    expect(await (await post(body, { "x-costsnap-device": "links-new" })).json()).toEqual({ ok: true, stored: true });
+    expect((await refused.json()).error).toMatchObject({ kind: "limit", message: expect.stringMatching(/receipt uploads from your network/) });
+    // The upload was not read.
+    expect(calls.some((c) => c.path.startsWith("/storage/"))).toBe(false);
+    expect(db.objects.has(`${BUCKET}/${staged()}`)).toBe(true);
+  });
+
+  it("reads one upload in one request at a time: another call meanwhile reads nothing and gets a link (E2)", async () => {
+    db.putObject(BUCKET, staged(), PHOTO, "image/jpeg");
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => (release = resolve));
+    let reads = 0;
+    calls = fakeSupabase(async (call) => {
+      if (call.method === "GET" && call.path === `/storage/v1/object/authenticated/${BUCKET}/${staged()}`) {
+        reads++;
+        const answer = db.handle(call);
+        await stalled;
+        return answer;
+      }
+      return db.handle(call);
+    }).calls;
+    const body = sealed();
+    const first = post(body, { "x-costsnap-device": "phone-a" });
+    await vi.waitFor(() => expect(reads).toBe(1));
+    const second = await post(body, { "x-costsnap-device": "phone-b" });
+    expect(await second.json()).toEqual({ ok: true, stored: false, uploadUrl: linkFor() });
+    release();
+    expect(await (await first).json()).toEqual({ ok: true, stored: true });
+    expect(reads).toBe(1);
+    // The final copy was written once and never read back.
+    expect(calls.filter((c) => c.method === "GET" && c.path === `/storage/v1/object/authenticated/${BUCKET}/${PHOTO_HASH}`)).toEqual([]);
+    // Later calls are answered from the rows.
+    expect(await (await post(body, { "x-costsnap-device": "phone-c" })).json()).toEqual({ ok: true, stored: true });
+    expect(reads).toBe(1);
   });
 });

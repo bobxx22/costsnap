@@ -21,8 +21,8 @@ export default function Terms() {
         <li>Proofs are public and permanent on Solana.</li>
         <li>
           CostSnap keeps the receipt file of each proof as its evidence while a proof of the last five years names it, and
-          shows it only for proofs of a wallet that uploaded it itself (see <a href="/privacy">Privacy</a>). It is not deleted
-          on request before then, because the proof depends on it. A file no proof names is deleted after 7 days.
+          shows it only with the proofs of a wallet it was uploaded for (see <a href="/privacy">Privacy</a>). It is not
+          deleted on request before then, because the proof depends on it. A file no proof names is deleted after 7 days.
         </li>
         <li>
           The passport or ID check is optional and is done by Didit. Check only with your own document. Checking for someone

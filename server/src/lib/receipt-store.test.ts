@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fakeSupabase, type FakeCall } from "@/test/fake-supabase";
 import { FakeTables } from "@/test/fake-tables";
 import {
+  confirmHolder,
   ensureReceipt,
   heldFile,
   heldFilesOf,
@@ -13,6 +14,7 @@ import {
   sniffReceipt,
   stagingLink,
   stagingPath,
+  uploadedFile,
 } from "./receipt-store";
 import { SAMPLE } from "./sample";
 import { supabaseConfig } from "./supabase";
@@ -137,10 +139,13 @@ describe("making sure a wallet holds a receipt file", () => {
     expect(db.rows("costsnap_receipt_files")).toEqual([
       expect.objectContaining({ sha256: HASH, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: ALICE }),
     ]);
-    expect(db.rows("costsnap_receipt_holders")).toEqual([expect.objectContaining({ sha256: HASH, wallet: ALICE, verified_at: expect.any(String) })]);
-    // The staging object and its row are gone.
+    // Held for that wallet, unconfirmed: whoever had the text could have uploaded it.
+    expect(db.rows("costsnap_receipt_holders")).toEqual([
+      expect.objectContaining({ sha256: HASH, wallet: ALICE, verified_at: expect.any(String), confirmed: false }),
+    ]);
+    // The staging object is gone; its row stays for the clean-up, which deletes whatever is PUT through the link later (E1).
     expect(object(db, staged)).toBeUndefined();
-    expect(db.rows("costsnap_staging")).toEqual([]);
+    expect(db.rows("costsnap_staging")).toEqual([expect.objectContaining({ path: staged })]);
 
     // From now on: held, answered from the rows without reading anything.
     const before = calls.length;
@@ -157,12 +162,17 @@ describe("making sure a wallet holds a receipt file", () => {
     expect(await ensureReceipt(cfg, HASH, BOB)).toEqual({ stored: false, rejected: null, removed: false });
     expect(await heldFile(cfg, HASH, BOB)).toBeNull();
 
-    // Bob uploads the same bytes himself: now he holds it too. The stored file is not written again.
+    // Bob uploads the same bytes himself: now he holds it too, once his wallet confirms it. The stored file is not
+    // replaced, nor read back: storage refuses the write without upsert, and the row says it holds checked bytes (E2).
     db.putObject(RECEIPTS_BUCKET, stagingPath(BOB, HASH), JPEG, "image/jpeg");
     expect(await ensureReceipt(cfg, HASH, BOB)).toMatchObject({ stored: true, via: "verified" });
-    expect(uploadsTo(calls, HASH)).toHaveLength(0);
+    expect(uploadsTo(calls, HASH).map((c) => c.headers.get("x-upsert"))).toEqual([null]);
+    expect(calls.some((c) => c.method === "GET" && c.path === `/storage/v1/object/authenticated/${RECEIPTS_BUCKET}/${HASH}`)).toBe(false);
     expect(db.rows("costsnap_receipt_files")).toEqual([expect.objectContaining({ first_wallet: ALICE })]);
     expect(db.rows("costsnap_receipt_holders").map((r) => r.wallet).sort()).toEqual([ALICE, BOB].sort());
+    expect(await heldFile(cfg, HASH, BOB)).toBeNull();
+    expect(await uploadedFile(cfg, HASH, BOB)).toMatchObject({ sha256: HASH, contentType: "image/jpeg", confirmed: false });
+    expect(await confirmHolder(cfg, HASH, BOB)).toBe(true);
     expect(await heldFile(cfg, HASH, BOB)).toMatchObject({ sha256: HASH, contentType: "image/jpeg" });
   });
 
@@ -233,25 +243,56 @@ describe("making sure a wallet holds a receipt file", () => {
     expect(object(db, HASH)!.bytes).toEqual(JPEG);
   });
 
-  it("accepts an object already at the final path only when it is the same file", async () => {
+  it("keeps an object already at the final path without a row when it is the same file, and replaces one that is not (E6)", async () => {
     // Left by an upload link from before staging paths, without a row: read back once.
-    const { db, cfg } = project();
+    const { db, calls, cfg } = project();
     db.putObject(RECEIPTS_BUCKET, HASH, JPEG, "image/jpeg").putObject(RECEIPTS_BUCKET, stagingPath(ALICE, HASH), JPEG, "image/jpeg");
     expect(await ensureReceipt(cfg, HASH, ALICE)).toMatchObject({ stored: true, via: "verified" });
     expect(db.rows("costsnap_receipt_files")).toHaveLength(1);
+    expect(deletes(calls).filter((p) => !isStagingPath(p))).toEqual([]);
 
+    // Other bytes under a final path that no row names were never checked: an honest upload of the real file replaces
+    // them, instead of failing on them for good.
     const other = sha(MANUAL);
     db.putObject(RECEIPTS_BUCKET, other, PNG, "image/png").putObject(RECEIPTS_BUCKET, stagingPath(ALICE, other), MANUAL, "text/plain");
-    await expect(ensureReceipt(cfg, other, ALICE)).rejects.toMatchObject({ status: 409, code: "stored_copy_differs" });
-    // Nothing is filed for it, and the object is not touched.
-    expect(db.rows("costsnap_receipt_files").map((r) => r.sha256)).toEqual([HASH]);
-    expect(await heldFile(cfg, other, ALICE)).toBeNull();
-    expect(object(db, other)!.bytes).toEqual(PNG);
+    expect(await ensureReceipt(cfg, other, ALICE)).toMatchObject({ stored: true, via: "verified", contentType: "text/plain" });
+    expect(object(db, other)!.bytes).toEqual(MANUAL);
+    expect(db.rows("costsnap_receipt_files").map((r) => r.sha256).sort()).toEqual([HASH, other].sort());
+    expect(deletes(calls).filter((p) => !isStagingPath(p))).toEqual([other]);
+    // The checked file itself is never replaced by a write: no upload of a final path ever asks for upsert.
+    expect(calls.filter((c) => c.method === "POST" && /^\/storage\/v1\/object\/costsnap-receipts\/[0-9a-f]{64}$/.test(c.path)).every((c) => c.headers.get("x-upsert") === null)).toBe(true);
+  });
+
+  it("stores the checked bytes again when a file row is left without its object (E6)", async () => {
+    // The clean-up deleted the object, then failed to delete the row.
+    const { db, cfg } = project();
+    db.put("costsnap_receipt_files", { sha256: HASH, bytes: JPEG.length, content_type: "image/jpeg", first_wallet: BOB, stored_at: "2026-12-01T10:00:00Z" });
+    db.putObject(RECEIPTS_BUCKET, stagingPath(ALICE, HASH), JPEG, "image/jpeg");
+    expect(await ensureReceipt(cfg, HASH, ALICE)).toMatchObject({ stored: true, via: "verified" });
+    expect(object(db, HASH)!.bytes).toEqual(JPEG);
+    expect(db.rows("costsnap_receipt_files")).toEqual([expect.objectContaining({ first_wallet: BOB })]);
+    expect(await uploadedFile(cfg, HASH, ALICE)).toMatchObject({ confirmed: false });
+  });
+
+  it("gives up rather than serve other bytes when a final path keeps changing under it", async () => {
+    // A store that is refused every time, and a stored copy that is never the checked file: nothing is filed.
+    const db = new FakeTables();
+    db.putObject(RECEIPTS_BUCKET, stagingPath(ALICE, HASH), JPEG, "image/jpeg");
+    fakeSupabase((call) => {
+      if (call.method === "POST" && call.path === `/storage/v1/object/${RECEIPTS_BUCKET}/${HASH}`) {
+        return new Response(JSON.stringify({ statusCode: "409", error: "Duplicate" }), { status: 400 });
+      }
+      if (call.method === "GET" && call.path === `/storage/v1/object/authenticated/${RECEIPTS_BUCKET}/${HASH}`) return new Response(PNG);
+      return db.handle(call);
+    });
+    await expect(ensureReceipt(supabaseConfig()!, HASH, ALICE)).rejects.toMatchObject({ status: 409, code: "stored_copy_differs" });
+    expect(db.rows("costsnap_receipt_files")).toEqual([]);
+    expect(db.rows("costsnap_receipt_holders")).toEqual([]);
   });
 
   it("checks a held wallet's file row too, and stores the file again when only the holder is left", async () => {
     const { db, cfg } = project();
-    db.put("costsnap_receipt_holders", { sha256: HASH, wallet: ALICE, verified_at: "2026-12-01T10:00:00Z" });
+    db.put("costsnap_receipt_holders", { sha256: HASH, wallet: ALICE, verified_at: "2026-12-01T10:00:00Z", confirmed: true });
     expect(await ensureReceipt(cfg, HASH, ALICE)).toMatchObject({ stored: false });
     db.putObject(RECEIPTS_BUCKET, stagingPath(ALICE, HASH), JPEG, "image/jpeg");
     expect(await ensureReceipt(cfg, HASH, ALICE)).toMatchObject({ stored: true, via: "verified" });
@@ -269,12 +310,21 @@ describe("making sure a wallet holds a receipt file", () => {
 });
 
 describe("which files a wallet holds", () => {
-  it("needs both the wallet's holder row and the stored file", async () => {
-    const { db, cfg } = project();
+  it("needs the wallet's holder row, confirmed by the wallet, and the stored file (E4)", async () => {
+    const { db, calls, cfg } = project();
     db.put("costsnap_receipt_files", { sha256: HASH, bytes: 9, content_type: "image/jpeg", first_wallet: ALICE, stored_at: "2026-12-01T10:00:00Z" });
     expect(await heldFile(cfg, HASH, ALICE)).toBeNull();
-    db.put("costsnap_receipt_holders", { sha256: HASH, wallet: ALICE, verified_at: "2026-12-02T10:00:00Z" });
+    db.put("costsnap_receipt_holders", { sha256: HASH, wallet: ALICE, verified_at: "2026-12-02T10:00:00Z", confirmed: false });
+    // Uploaded for the wallet, but its signature has not confirmed it: what attest accepts, never what is served.
+    expect(await heldFile(cfg, HASH, ALICE)).toBeNull();
+    expect(await uploadedFile(cfg, HASH, ALICE)).toEqual({ sha256: HASH, bytes: 9, contentType: "image/jpeg", verifiedAt: "2026-12-02T10:00:00Z", confirmed: false });
+    expect(await confirmHolder(cfg, HASH, ALICE)).toBe(true);
+    expect(calls.at(-1)).toMatchObject({ method: "PATCH", json: { confirmed: true } });
+    expect(Object.fromEntries(calls.at(-1)!.url.searchParams)).toMatchObject({ sha256: `eq.${HASH}`, wallet: `eq.${ALICE}` });
     expect(await heldFile(cfg, HASH, ALICE)).toEqual({ sha256: HASH, bytes: 9, contentType: "image/jpeg", verifiedAt: "2026-12-02T10:00:00Z" });
+    expect(await uploadedFile(cfg, HASH, ALICE)).toMatchObject({ confirmed: true });
+    // No row to confirm: false.
+    expect(await confirmHolder(cfg, HASH, BOB)).toBe(false);
     expect(await heldFile(cfg, HASH, BOB)).toBeNull();
     expect(await heldFile(cfg, SAMPLE.receiptHash, ALICE)).toBeNull();
     expect(await heldFile(cfg, "not-a-hash", ALICE)).toBeNull();
@@ -285,13 +335,15 @@ describe("which files a wallet holds", () => {
     const hashes = Array.from({ length: 60 }, (_, i) => createHash("sha256").update(String(i)).digest("hex"));
     for (const [i, h] of hashes.entries()) {
       db.put("costsnap_receipt_files", { sha256: h, bytes: 1, content_type: "application/pdf", first_wallet: ALICE, stored_at: "2026-12-01T10:00:00Z" });
-      if (i % 2 === 0) db.put("costsnap_receipt_holders", { sha256: h, wallet: ALICE, verified_at: "2026-12-01T10:00:00Z" });
-      else db.put("costsnap_receipt_holders", { sha256: h, wallet: BOB, verified_at: "2026-12-01T10:00:00Z" });
+      // Alice confirmed every other file but the last of hers; Bob holds the rest.
+      if (i % 2 === 0) db.put("costsnap_receipt_holders", { sha256: h, wallet: ALICE, verified_at: "2026-12-01T10:00:00Z", confirmed: i !== 58 });
+      else db.put("costsnap_receipt_holders", { sha256: h, wallet: BOB, verified_at: "2026-12-01T10:00:00Z", confirmed: true });
     }
     const held = await heldFilesOf(cfg, ALICE, [...hashes, "not-a-hash", hashes[0]!]);
-    expect([...held.keys()].sort()).toEqual(hashes.filter((_, i) => i % 2 === 0).sort());
-    // Two batches, each one request per table.
+    expect([...held.keys()].sort()).toEqual(hashes.filter((_, i) => i % 2 === 0 && i !== 58).sort());
+    // Two batches, each one request per table; only confirmed holders are asked for.
     expect(calls.filter((c) => c.path === "/rest/v1/costsnap_receipt_holders")).toHaveLength(2);
+    expect(calls.filter((c) => c.path === "/rest/v1/costsnap_receipt_holders").every((c) => c.url.searchParams.get("confirmed") === "is.true")).toBe(true);
     expect(calls.filter((c) => c.path === "/rest/v1/costsnap_receipt_files")).toHaveLength(2);
     expect(await heldFilesOf(cfg, ALICE, [])).toEqual(new Map());
     expect(calls).toHaveLength(4);

@@ -1,6 +1,7 @@
 -- CostSnap database: request limits and the reading budget (part 1), receipt files, proofs, the activity log,
 -- sign-in, Telegram delivery and identity checks (part 2), which wallets hold which receipt file and the uploads
--- still being checked (part 3), and the two private storage buckets.
+-- still being checked (part 3), whether a wallet confirmed the file it holds (part 4), and the two private storage
+-- buckets.
 --
 -- Part 1 stores, per request, its kind, its time and salted hashes of the device id, the IP network and the
 -- wallet; per paid reading, its time and its cost in USD. The server derives the salt from its own secret.
@@ -338,9 +339,9 @@ on conflict (id) do update
 -- Part 3 (v3 fixes, 14 Dec 2026)
 -- ---------------------------------------------------------------------------------------------------------------
 
--- Who holds a receipt file: one row per wallet whose own upload of that file the server read back and checked.
--- A file is served for a proof only when the proof's signer holds it; knowing its SHA-256, which every proof makes
--- public, is not enough. verified_at is when that wallet's upload was checked.
+-- Who holds a receipt file: one row per wallet for which an upload of that file was read back and checked.
+-- A file is served for a proof only when the proof's signer holds it (and confirmed it, part 4); knowing its SHA-256,
+-- which every proof makes public, is not enough. verified_at is when the upload for that wallet was checked.
 create table if not exists public.costsnap_receipt_holders (
   sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'),
   wallet text not null,
@@ -350,13 +351,12 @@ create table if not exists public.costsnap_receipt_holders (
 create index if not exists costsnap_receipt_holders_wallet on public.costsnap_receipt_holders (wallet);
 create index if not exists costsnap_receipt_holders_verified on public.costsnap_receipt_holders (verified_at);
 
--- Files held before this table existed: their first uploader holds them.
-insert into public.costsnap_receipt_holders (sha256, wallet, verified_at)
-  select sha256, first_wallet, stored_at from public.costsnap_receipt_files
-  on conflict do nothing;
+-- Files held before this table existed: their first uploader holds them. Done once, in part 4, so running this file
+-- again never brings back a holder the daily clean-up deleted.
 
 -- Upload links handed out: the phone may only write incoming/<wallet>/<SHA-256>, never the path a checked file is
--- kept under. The daily clean-up deletes these objects and rows three hours after the latest link (links last two).
+-- kept under. A checked upload's object goes at once; the daily clean-up deletes the path, and whatever was put there
+-- since, with its row three hours after the latest link (links last two).
 create table if not exists public.costsnap_staging (
   path text primary key,
   wallet text not null,
@@ -373,3 +373,25 @@ alter table public.costsnap_receipt_holders enable row level security;
 alter table public.costsnap_staging enable row level security;
 revoke all on table public.costsnap_receipt_holders, public.costsnap_staging from public, anon, authenticated;
 grant select, insert, update, delete on table public.costsnap_receipt_holders, public.costsnap_staging to service_role;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Part 4 (v3 fixes, round 2, 14 Dec 2026)
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- Anyone who has a text prepared for a wallet can upload its receipt for that wallet, so a holder row starts
+-- unconfirmed; the wallet's own signature on a proof text naming the file confirms it, and only a confirmed holder is
+-- served the file. Run once, when the column is added: the part-3 backfill, then the column, with every row there so
+-- far confirmed (they were made before uploads needed confirming); rows added later start unconfirmed.
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'costsnap_receipt_holders' and column_name = 'confirmed'
+  ) then
+    insert into public.costsnap_receipt_holders (sha256, wallet, verified_at)
+      select sha256, first_wallet, stored_at from public.costsnap_receipt_files
+      on conflict do nothing;
+    alter table public.costsnap_receipt_holders add column confirmed boolean not null default true;
+    alter table public.costsnap_receipt_holders alter column confirmed set default false;
+  end if;
+end $$;

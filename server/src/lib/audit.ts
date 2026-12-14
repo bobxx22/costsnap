@@ -19,6 +19,7 @@ export type AuditKind =
   | "match"
   | "upload"
   | "attest"
+  | "attest_sent"
   | "attest_failed"
   | "sign_in"
   | "export"
@@ -102,6 +103,14 @@ export async function auditNow(req: { headers: Headers }, event: AuditEvent): Pr
   } catch (err) {
     console.warn(`Audit: ${event.kind} could not be written (${err instanceof HttpError ? err.message : err instanceof Error ? err.name : "error"})`);
   }
+}
+
+/**
+ * Logs one event now and throws when it cannot be written: for an event something depends on (a proof transaction is
+ * sent only once its "attest_sent" row is in the log). Throws SupabaseError.
+ */
+export async function auditRequired(cfg: SupabaseConfig, req: { headers: Headers }, event: AuditEvent): Promise<void> {
+  await rest(cfg, "insert", "costsnap_audit", { body: auditRow(req.headers, event) });
 }
 
 /**

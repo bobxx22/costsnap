@@ -142,11 +142,16 @@ copies a local env file into the linked Vercel project without printing any valu
 - **Matching** is tested on the cases that break naive matchers: a card or network fee included in the paid amount, two
   payments of a similar amount minutes apart (nothing is preselected; you choose), a receipt in another currency than the
   payment (EUR receipt paid in USDC, UAH receipt paid in SOL), and the receipt's time zone (the same wall-clock time in
-  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 486 server tests (and 12
-  more that run against a local Supabase) and 189 app tests.
+  Kyiv and Lisbon finds different payments), plus clock changes and receipts without a time. 549 server tests (and 16
+  more that run against a local Supabase or Solana validator) and 217 app tests.
 - **The whole v3 path** (sign-in, account, Telegram link, ID check start, test-mode match, upload, the refusal to write
-  a proof before the file is held, the proof, history, the file link, export, and another wallet being refused) was
-  run against production with a throwaway wallet: 16 of 16 checks passed.
+  a proof before the file is held, the proof, history, the file link, export, and another wallet being refused, also
+  when it names the same public file hash) was run against production with throwaway wallets: 18 of 18 checks passed.
+- **Security review**: two independent reviews of the v3 changes, each finding checked by a separate reviewer. The first
+  found 14 issues, one critical: a wallet could reach another wallet's receipt file by naming its public hash. All 14
+  were fixed and proven with tests. A second attack pass on the fixes found 11 more, none critical. Those are fixed
+  too. A file now belongs only to the wallet that uploaded its bytes and then signed the proof, and only the server
+  writes the stored copy.
 - **The judge path** runs end to end on an Android emulator with the Mobile Wallet Adapter test wallet: sample, connect,
   match, sign, proof (`mobile/e2e/sample-path.sh`, 11 checks).
 - **Reading** was checked on made-up SAMPLE receipts (a PDF and a photo-like PNG): right date, time, total, currency and

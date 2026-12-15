@@ -11,6 +11,8 @@ payment at the market rate nearest the payment with CoinGecko data (1-minute whe
 
 For DAO contributors and freelancers who pay in crypto and get reimbursed or audited in fiat.
 
+**[Demo video (2:33)](https://youtu.be/_Ih3kDjQyhk)** · **[APK](https://github.com/bobxx22/costsnap/releases/latest)**
+
 | Home | Match | Result |
 | --- | --- | --- |
 | ![Home](docs/home.png) | ![Match](docs/match.png) | ![Result](docs/result.png) |
@@ -99,6 +101,7 @@ CoinGecko" and, for pool candles, "On-chain data provided by GeckoTerminal". The
 
 - **APK**: download `costsnap.apk` from the latest GitHub release, open it on an Android phone (allow installing apps
   from the browser or file manager when asked), connect a wallet, and press "Try with a sample receipt".
+- **Demo video** (2:33): https://youtu.be/_Ih3kDjQyhk
 - An emulator works too, with the Mobile Wallet Adapter test wallet (fakewallet) installed.
 
 ### Build from source
